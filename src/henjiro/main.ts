@@ -148,7 +148,7 @@ async function bootstrap(): Promise<void> {
       } else {
         ui.showToast(
           'ポストの中の返事書き、今夜もはじまり',
-          '舞い降りる手紙を伸ばして集め、4つのスポットで返事を綴ろう！🪶 / Space で羽ペンひとふり！',
+          '①シワ伸ばし → ②羽ペン一筆なぞり → ③赤い封蝋長押しで返事を届けよう！🪶 / Space で現在ステップ即完了！',
           'blue'
         );
       }
@@ -300,25 +300,26 @@ async function bootstrap(): Promise<void> {
       ui.setModelReady(true, '赤いポストの書斎の準備が整いました（軽量モード）');
     });
 
-  // Pointer tap & drag steering inside the red post study
+  // Pointer gestures for crease smoothing, one-stroke quill tracing, and wax seal hold-release
   gameCanvas.addEventListener('pointerdown', (e: PointerEvent) => {
     if (!started || isGameFrozen() || roundComplete) return;
     audio.unlockOnGesture();
     activePointerId = e.pointerId;
     gameCanvas.setPointerCapture(e.pointerId);
     const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+    system.onPointerDown(pt.x, pt.y);
   });
 
   gameCanvas.addEventListener('pointermove', (e: PointerEvent) => {
     if (activePointerId !== e.pointerId || !started || isGameFrozen() || roundComplete) return;
     const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+    system.onPointerMove(pt.x, pt.y);
   });
 
   const releasePointer = (e: PointerEvent) => {
     if (activePointerId === e.pointerId) {
       activePointerId = null;
+      system.onPointerUp();
       try {
         gameCanvas.releasePointerCapture(e.pointerId);
       } catch {
@@ -328,14 +329,6 @@ async function bootstrap(): Promise<void> {
   };
   gameCanvas.addEventListener('pointerup', releasePointer);
   gameCanvas.addEventListener('pointercancel', releasePointer);
-
-  const mapKeyDir = (code: string): 'up' | 'down' | 'left' | 'right' | null => {
-    if (code === 'ArrowUp' || code === 'KeyW') return 'up';
-    if (code === 'ArrowDown' || code === 'KeyS') return 'down';
-    if (code === 'ArrowLeft' || code === 'KeyA') return 'left';
-    if (code === 'ArrowRight' || code === 'KeyD') return 'right';
-    return null;
-  };
 
   window.addEventListener('keydown', (e) => {
     if (!started) return;
@@ -348,18 +341,14 @@ async function bootstrap(): Promise<void> {
     }
     if (isGameFrozen() || roundComplete) return;
 
-    const dir = mapKeyDir(e.code);
-    if (dir) {
-      e.preventDefault();
-      audio.unlockOnGesture();
-      system.setKey(dir, true);
-      return;
-    }
-
     if (!e.repeat && (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight')) {
       e.preventDefault();
       doQuillFlourish();
-    } else if (!e.repeat && (e.code === 'KeyE' || e.code === 'Enter')) {
+    } else if (!e.repeat && e.code === 'Enter') {
+      e.preventDefault();
+      audio.unlockOnGesture();
+      system.onSealKeyDown();
+    } else if (!e.repeat && e.code === 'KeyE') {
       e.preventDefault();
       audio.unlockOnGesture();
       system.dispatchWaxTray();
@@ -369,7 +358,7 @@ async function bootstrap(): Promise<void> {
       if (system.activateFever()) {
         ui.showToast(
           '🌙 MOONLIGHT REPLY 発動！',
-          '満月の光が書斎に満ち、手紙が自動で集まり灯り2倍＆全スポット自動執筆！',
+          '満月の光が書斎に満ち、1スワイプ伸ばし＆即PERFECT封蝋＆灯り2倍！',
           'gold'
         );
       }
@@ -377,8 +366,9 @@ async function bootstrap(): Promise<void> {
   });
 
   window.addEventListener('keyup', (e) => {
-    const dir = mapKeyDir(e.code);
-    if (dir) system.setKey(dir, false);
+    if (e.code === 'Enter') {
+      system.onSealKeyUp();
+    }
   });
 
   document.addEventListener('visibilitychange', () => {

@@ -1,68 +1,19 @@
 import * as THREE from 'three';
 import { HenjiroAudioEngine } from './audioEngine';
 import {
-  HENJIRO_TRACKS,
-  LETTER_DESK_SPOTS,
   LETTER_WORD_LIST,
   LETTER_WORD_MAP,
-  PLAY_AREA_HALF_X,
-  PLAY_AREA_MAX_Z,
-  PLAY_AREA_MIN_Z,
   REPLY_ORDERS,
 } from './config';
 import { HenjiroActor } from './henjiroActor';
 import { PostStudyScene } from './postStudyScene';
 import { HenjiroStateManager } from './state';
-import { HenjiroRunStats, LetterWordId, ReplyOrderDef } from './types';
-
-interface ActiveLetterItem {
-  id: number;
-  wordId: LetterWordId;
-  group: THREE.Group;
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vz: number;
-  age: number;
-  maxAge: number;
-  phase: number;
-  collected: boolean;
-}
-
-interface ActiveInkBlot {
-  id: number;
-  group: THREE.Group;
-  x: number;
-  z: number;
-  vx: number;
-  vz: number;
-  age: number;
-  maxAge: number;
-  phase: number;
-  radius: number;
-}
-
-interface SpotState {
-  id: number;
-  charge: number; // 0..100
-  cooldown: number; // brief warm glow after reply completed
-  writing: boolean;
-  tickAccum: number;
-}
-
-interface FxParticle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  size: number;
-  color: string;
-  alpha: number;
-  life: number;
-  maxLife: number;
-  kind: 'spark' | 'ring' | 'paper' | 'wax';
-}
+import {
+  HenjiroRunStats,
+  LetterWordDef,
+  LetterWordId,
+  ReplyOrderDef,
+} from './types';
 
 export interface LetterSystemCallbacks {
   onFloatingText: (label: string, sx: number, sy: number, color: string, sub?: string) => void;
@@ -75,6 +26,128 @@ export interface LetterSystemCallbacks {
   onFlourishCooldownChange: (pct: number, ready: boolean) => void;
 }
 
+type CraftStage = 'smooth' | 'trace' | 'seal' | 'flyout';
+
+interface CreaseLine {
+  x1: number; // normalized inside paper [-0.44..0.44]
+  y1: number;
+  x2: number;
+  y2: number;
+  progress: number; // 0..1
+  done: boolean;
+}
+
+interface TracePoint {
+  nx: number; // normalized inside paper [-0.38..0.38]
+  ny: number;
+}
+
+interface ActiveLetterCraft {
+  word: LetterWordDef;
+  replyLine: string;
+  stage: CraftStage;
+  enterAnim: number; // 0..1
+  stageTimer: number;
+  // Step 1: Smooth creases
+  creases: CreaseLine[];
+  // Step 2: One-stroke quill trace
+  tracePoints: TracePoint[];
+  traceIndex: number; // next checkpoint to reach (0..len-1)
+  inkTrail: { x: number; y: number }[];
+  // Step 3: Wax seal hold & release
+  sealHolding: boolean;
+  sealSize: number; // 0..1.35
+  sealGrowSpeed: number;
+  sealQuality: 'perfect' | 'good' | 'nice' | null;
+  // Flyout animation
+  flyProgress: number;
+}
+
+interface SparkParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface FxRipple {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  color: string;
+  alpha: number;
+  lineWidth: number;
+}
+
+const REPLY_LINES: Record<LetterWordId, string[]> = {
+  gomen: ['ちゃんと届いているよ', 'もう気にしなくていいよ', 'やさしい夜になりますように'],
+  arigato: ['こちらこそ、ありがとう', 'あたたかい気持ち、受け取ったよ', 'あなたの笑顔がすきだよ'],
+  suki: ['その想い、たいせつにするね', 'ずっと覚えていてくれて嬉しい', '心の奥にそっとしまったよ'],
+  matane: ['また、どこかで会おうね', 'つぎの季節も元気でね', '同じ月を見上げているよ'],
+  daijoubu: ['だいじょうぶ、ひとりじゃないよ', '明日はきっと晴れるからね', 'そのままで、いいんだよ'],
+};
+
+const TRACE_PATTERNS: TracePoint[][] = [
+  // Gentle wave
+  [
+    { nx: -0.34, ny: 0.04 },
+    { nx: -0.17, ny: -0.14 },
+    { nx: 0.0, ny: 0.06 },
+    { nx: 0.17, ny: -0.14 },
+    { nx: 0.34, ny: 0.04 },
+  ],
+  // Warm heart arc
+  [
+    { nx: 0.0, ny: -0.06 },
+    { nx: -0.22, ny: -0.2 },
+    { nx: -0.28, ny: 0.06 },
+    { nx: 0.0, ny: 0.24 },
+    { nx: 0.28, ny: 0.06 },
+    { nx: 0.22, ny: -0.2 },
+  ],
+  // Crescent moon curve
+  [
+    { nx: -0.24, ny: -0.22 },
+    { nx: -0.32, ny: 0.0 },
+    { nx: -0.18, ny: 0.2 },
+    { nx: 0.08, ny: 0.22 },
+    { nx: 0.28, ny: 0.08 },
+  ],
+  // Shooting star Z-ribbon
+  [
+    { nx: -0.32, ny: -0.18 },
+    { nx: 0.28, ny: -0.16 },
+    { nx: -0.24, ny: 0.14 },
+    { nx: 0.32, ny: 0.18 },
+  ],
+  // Star arch
+  [
+    { nx: -0.32, ny: 0.16 },
+    { nx: -0.14, ny: -0.18 },
+    { nx: 0.0, ny: 0.08 },
+    { nx: 0.14, ny: -0.18 },
+    { nx: 0.32, ny: 0.16 },
+  ],
+];
+
+const FEVER_TRACE_PATTERNS: TracePoint[][] = [
+  [
+    { nx: -0.3, ny: 0.04 },
+    { nx: 0.0, ny: -0.12 },
+    { nx: 0.3, ny: 0.04 },
+  ],
+  [
+    { nx: -0.28, ny: -0.12 },
+    { nx: 0.0, ny: 0.14 },
+    { nx: 0.28, ny: -0.12 },
+  ],
+];
+
 export class LetterSystem {
   private studyScene: PostStudyScene;
   private actor: HenjiroActor;
@@ -84,53 +157,38 @@ export class LetterSystem {
   private fxCtx: CanvasRenderingContext2D;
   private callbacks: LetterSystemCallbacks;
 
-  private fxW = 1280;
-  private fxH = 720;
+  private fxWidth = 960;
+  private fxHeight = 540;
 
-  // Steering & movement
-  private keys = { up: false, down: false, left: false, right: false };
-  private pointerTarget: { x: number; z: number; spotId: number | null } | null = null;
-  private posX = 0;
-  private posZ = 0.55;
-  private velX = 0;
-  private velZ = 0;
+  // Current letter being crafted on the desk
+  private currentLetter: ActiveLetterCraft | null = null;
+  private letterCount = 0;
 
-  // Entities
-  private nextEntityId = 1;
-  private letters: ActiveLetterItem[] = [];
-  private blots: ActiveInkBlot[] = [];
-  private spots: SpotState[] = [];
-  private fxParticles: FxParticle[] = [];
+  // Pointer state
+  private pointerDown = false;
+  private pointerX = 0;
+  private pointerY = 0;
+  private prevPointerX = 0;
+  private prevPointerY = 0;
 
-  // Shared geometries for letters & blots
-  private paperBallGeo = new THREE.DodecahedronGeometry(0.24, 0);
-  private envBodyGeo = new THREE.BoxGeometry(0.46, 0.05, 0.32);
-  private waxDotGeo = new THREE.CylinderGeometry(0.068, 0.068, 0.025, 12);
-  private starGeo = new THREE.OctahedronGeometry(0.24, 0);
-  private blotCoreGeo = new THREE.DodecahedronGeometry(0.32, 1);
+  // FX particles & ripples
+  private particles: SparkParticle[] = [];
+  private ripples: FxRipple[] = [];
 
-  // Beat cursors & timers
-  private nextLetterBeat = 0;
-  private nextBlotBeat = 0;
-  private passiveAccum = 0;
-  private flourishCooldown = 0;
-  private invulnTimer = 0;
-
-  // Order & combo & fever
-  private orderIndex = 0;
-  private currentOrder: ReplyOrderDef = REPLY_ORDERS[0];
-  private orderFilled: boolean[] = [false, false, false];
-
+  // Combo & Fever & Flourish
   public combo = 0;
+  public feverGauge = 0;
   public isFever = false;
-  public feverCharge = 0; // 0..100
-  private feverRemaining = 0;
+  public feverRemaining = 0;
   public shieldsRemaining = 0;
+  private flourishCooldown = 0;
+
+  // Active Reply Order
+  private activeOrderIndex = 0;
+  private activeOrder: ReplyOrderDef = REPLY_ORDERS[0];
+  private orderFilled: boolean[] = [];
 
   public sessionStats: HenjiroRunStats = this.createEmptyStats();
-
-  private tmpVec = new THREE.Vector3();
-  private tmpQuillVec = new THREE.Vector3();
 
   constructor(
     studyScene: PostStudyScene,
@@ -148,8 +206,9 @@ export class LetterSystem {
     this.fxCtx = fxCanvas.getContext('2d')!;
     this.callbacks = callbacks;
 
-    this.initSpots();
-    this.pickOrder(0);
+    this.selectOrder(0);
+    // Position Henjiro nicely on the left side of the desk so he is clearly visible next to the letter
+    this.actor.setMotion(-2.35, 0.65, 0, 0, 1, { x: 0.4, z: 0.2 });
   }
 
   private createEmptyStats(): HenjiroRunStats {
@@ -166,1047 +225,1049 @@ export class LetterSystem {
     };
   }
 
-  private initSpots(): void {
-    this.spots = LETTER_DESK_SPOTS.map((s, idx) => ({
-      id: s.id,
-      charge: 52 + idx * 9,
-      cooldown: 0,
-      writing: false,
-      tickAccum: 0,
-    }));
-  }
-
   public resizeFx(width: number, height: number): void {
-    this.fxW = Math.max(1, Math.round(width));
-    this.fxH = Math.max(1, Math.round(height));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.fxCanvas.width = Math.round(this.fxW * dpr);
-    this.fxCanvas.height = Math.round(this.fxH * dpr);
+    this.fxWidth = Math.max(1, width);
+    this.fxHeight = Math.max(1, height);
+    this.fxCanvas.width = Math.round(this.fxWidth * dpr);
+    this.fxCanvas.height = Math.round(this.fxHeight * dpr);
     this.fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  public clearKeys(): void {
-    this.keys.up = false;
-    this.keys.down = false;
-    this.keys.left = false;
-    this.keys.right = false;
-    this.pointerTarget = null;
-  }
-
-  public setKey(dir: 'up' | 'down' | 'left' | 'right', down: boolean): void {
-    this.keys[dir] = down;
-    if (down) this.pointerTarget = null;
-  }
-
-  public setPointerTarget(virtualX: number, virtualY: number): void {
-    if (!this.studyScene.screenToFloor(virtualX, virtualY, this.fxW, this.fxH, this.tmpVec)) {
-      return;
-    }
-    const clamped = this.clampToStudy(this.tmpVec.x, this.tmpVec.z);
-
-    // Snap gently to a writing spot if tapped nearby
-    let snappedSpot: number | null = null;
-    for (const s of LETTER_DESK_SPOTS) {
-      if (Math.hypot(clamped.x - s.x, clamped.z - s.z) < 1.35) {
-        clamped.x = s.x;
-        clamped.z = s.z;
-        snappedSpot = s.id;
-        break;
-      }
-    }
-
-    this.pointerTarget = { x: clamped.x, z: clamped.z, spotId: snappedSpot };
-  }
-
-  private clampToStudy(x: number, z: number): { x: number; z: number } {
-    let cx = Math.max(-PLAY_AREA_HALF_X, Math.min(PLAY_AREA_HALF_X, x));
-    let cz = Math.max(PLAY_AREA_MIN_Z, Math.min(PLAY_AREA_MAX_Z, z));
-    // Stay neatly inside the circular post study rug & floor
-    const rad = Math.hypot(cx, cz);
-    const maxR = 4.55;
-    if (rad > maxR) {
-      cx = (cx / rad) * maxR;
-      cz = (cz / rad) * maxR;
-    }
-    return { x: cx, z: cz };
-  }
-
-  public resetSession(spawnStarterLetters: boolean): void {
-    this.clearEntities();
-    this.fxParticles = [];
-    this.clearKeys();
-
-    this.posX = 0;
-    this.posZ = 0.55;
-    this.velX = 0;
-    this.velZ = 0;
-    this.actor.setMotion(this.posX, this.posZ, 0, 0, 0.016, null);
-    this.actor.setWritingSpot(false);
+  public resetSession(spawnInitial = true): void {
+    this.particles = [];
+    this.ripples = [];
+    this.currentLetter = null;
+    this.letterCount = 0;
+    this.pointerDown = false;
 
     this.combo = 0;
+    this.feverGauge = 0;
     this.isFever = false;
-    this.feverCharge = 0;
     this.feverRemaining = 0;
     this.flourishCooldown = 0;
-    this.invulnTimer = 0;
-    this.passiveAccum = 0;
     this.shieldsRemaining = this.gsm.getShieldCount();
     this.sessionStats = this.createEmptyStats();
 
-    this.initSpots();
-    this.pickOrder(Math.floor(Math.random() * REPLY_ORDERS.length));
+    this.actor.setMotion(-2.35, 0.65, 0, 0, 1, { x: 0.4, z: 0.2 });
+    this.actor.setWritingSpot(false);
+
+    this.selectOrder(Math.floor(Math.random() * REPLY_ORDERS.length));
 
     this.callbacks.onComboChange(0, 1);
     this.callbacks.onFeverChange(false, 0, 0);
     this.callbacks.onShieldChange(this.shieldsRemaining);
     this.callbacks.onFlourishCooldownChange(1, true);
+    this.callbacks.onStateDirty();
 
-    if (spawnStarterLetters) {
-      for (let i = 0; i < 4; i++) {
-        this.spawnWordLetter(true);
+    if (spawnInitial) {
+      this.spawnNextLetter();
+    }
+  }
+
+  public resetBeatCursors(_beatFloat: number): void {
+    // Beat cursors are not needed for the hands-on letter crafting loop
+  }
+
+  public clearKeys(): void {
+    this.pointerDown = false;
+    if (this.currentLetter && this.currentLetter.stage === 'seal' && this.currentLetter.sealHolding) {
+      this.releaseWaxSeal();
+    }
+  }
+
+  public setKey(_dir: 'up' | 'down' | 'left' | 'right', _down: boolean): void {
+    // Kept for API compatibility; movement is replaced by hands-on desk crafting
+  }
+
+  public setPointerTarget(_virtualX: number, _virtualY: number): void {
+    // Legacy compatibility shim
+  }
+
+  private getPaperRect(): { cx: number; cy: number; w: number; h: number } {
+    const w = Math.min(410, Math.max(255, this.fxWidth * 0.43));
+    const h = Math.min(278, Math.max(178, this.fxHeight * 0.51));
+    const cx = this.fxWidth * 0.52;
+    const cy = this.fxHeight * 0.515;
+    return { cx, cy, w, h };
+  }
+
+  private selectOrder(index: number): void {
+    this.activeOrderIndex = index % REPLY_ORDERS.length;
+    this.activeOrder = REPLY_ORDERS[this.activeOrderIndex];
+    this.orderFilled = this.activeOrder.words.map(() => false);
+    this.callbacks.onOrderChange(this.activeOrder, [...this.orderFilled]);
+  }
+
+  private pickNextWord(): LetterWordDef {
+    // Prioritize words needed for the active order so players make satisfying progress
+    const needed: LetterWordId[] = [];
+    this.activeOrder.words.forEach((wid, idx) => {
+      if (!this.orderFilled[idx]) needed.push(wid);
+    });
+    if (needed.length > 0 && Math.random() < 0.72) {
+      const id = needed[Math.floor(Math.random() * needed.length)];
+      return LETTER_WORD_MAP[id];
+    }
+    if (this.isFever && Math.random() < 0.45) {
+      return LETTER_WORD_MAP.daijoubu;
+    }
+    const totalWeight = LETTER_WORD_LIST.reduce((s, w) => s + w.weight, 0);
+    let r = Math.random() * totalWeight;
+    for (const w of LETTER_WORD_LIST) {
+      r -= w.weight;
+      if (r <= 0) return w;
+    }
+    return LETTER_WORD_LIST[0];
+  }
+
+  private spawnNextLetter(): void {
+    const word = this.pickNextWord();
+    const lines = REPLY_LINES[word.id];
+    const replyLine = lines[this.letterCount % lines.length];
+    this.letterCount += 1;
+
+    // Step 1 creases (1 in fever, 2-3 normally)
+    const creaseCount = this.isFever ? 1 : Math.min(3, 2 + (this.letterCount % 2));
+    const creases: CreaseLine[] = [];
+    for (let i = 0; i < creaseCount; i++) {
+      const t = creaseCount === 1 ? 0 : (i / (creaseCount - 1) - 0.5) * 0.48;
+      const tilt = (i % 2 === 0 ? 1 : -1) * 0.14;
+      creases.push({
+        x1: -0.36,
+        y1: t - tilt,
+        x2: 0.36,
+        y2: t + tilt,
+        progress: 0,
+        done: false,
+      });
+    }
+
+    const patternPool = this.isFever ? FEVER_TRACE_PATTERNS : TRACE_PATTERNS;
+    const rawPattern = patternPool[this.letterCount % patternPool.length];
+    const tracePoints = rawPattern.map((p) => ({ nx: p.nx, ny: p.ny }));
+
+    this.currentLetter = {
+      word,
+      replyLine,
+      stage: 'smooth',
+      enterAnim: 0,
+      stageTimer: 0,
+      creases,
+      tracePoints,
+      traceIndex: 0,
+      inkTrail: [],
+      sealHolding: false,
+      sealSize: 0.18,
+      sealGrowSpeed: this.isFever ? 0.85 : 0.72,
+      sealQuality: null,
+      flyProgress: 0,
+    };
+    this.actor.setWritingSpot(false);
+  }
+
+  public onPointerDown(vx: number, vy: number): void {
+    this.pointerDown = true;
+    this.pointerX = vx;
+    this.pointerY = vy;
+    this.prevPointerX = vx;
+    this.prevPointerY = vy;
+
+    const letter = this.currentLetter;
+    if (!letter || letter.stage === 'flyout') return;
+
+    if (letter.stage === 'smooth') {
+      this.applySmoothAt(vx, vy, true);
+    } else if (letter.stage === 'trace') {
+      this.applyTraceAt(vx, vy);
+    } else if (letter.stage === 'seal') {
+      if (this.isFever) {
+        // Instant perfect seal during MOONLIGHT REPLY!
+        this.finishWaxSeal('perfect');
+      } else {
+        letter.sealHolding = true;
+        letter.sealSize = 0.2;
+        this.audio.playQuillTickSE(0.2);
       }
     }
   }
 
-  public resetBeatCursors(currentBeat: number): void {
-    const track = HENJIRO_TRACKS[this.audio.currentTrackId];
-    this.nextLetterBeat = currentBeat + track.spawnEveryBeats * 0.65;
-    this.nextBlotBeat = currentBeat + 6.5;
+  public onPointerMove(vx: number, vy: number): void {
+    this.prevPointerX = this.pointerX;
+    this.prevPointerY = this.pointerY;
+    this.pointerX = vx;
+    this.pointerY = vy;
+
+    if (!this.pointerDown) return;
+    const letter = this.currentLetter;
+    if (!letter || letter.stage === 'flyout') return;
+
+    if (letter.stage === 'smooth') {
+      this.applySmoothAt(vx, vy, false);
+    } else if (letter.stage === 'trace') {
+      this.applyTraceAt(vx, vy);
+    }
   }
 
-  private clearEntities(): void {
-    for (const l of this.letters) {
-      this.studyScene.worldGroup.remove(l.group);
+  public onPointerUp(): void {
+    if (!this.pointerDown) return;
+    this.pointerDown = false;
+    const letter = this.currentLetter;
+    if (letter && letter.stage === 'seal' && letter.sealHolding) {
+      this.releaseWaxSeal();
     }
-    this.letters = [];
-
-    for (const b of this.blots) {
-      this.studyScene.worldGroup.remove(b.group);
-    }
-    this.blots = [];
   }
 
-  private pickOrder(index: number): void {
-    this.orderIndex = index % REPLY_ORDERS.length;
-    this.currentOrder = REPLY_ORDERS[this.orderIndex];
-    this.orderFilled = this.currentOrder.words.map(() => false);
-    this.callbacks.onOrderChange(this.currentOrder, [...this.orderFilled]);
+  public onSealKeyDown(): void {
+    const letter = this.currentLetter;
+    if (!letter || letter.stage !== 'seal') return;
+    if (this.isFever) {
+      this.finishWaxSeal('perfect');
+    } else if (!letter.sealHolding) {
+      letter.sealHolding = true;
+      letter.sealSize = 0.2;
+      this.audio.playQuillTickSE(0.2);
+    }
   }
 
-  private chooseWordId(): LetterWordId {
-    // Helpful bias toward words needed for the active reply order
-    const needed = this.currentOrder.words.filter((_, i) => !this.orderFilled[i]);
-    if (needed.length > 0 && Math.random() < 0.48) {
-      return needed[Math.floor(Math.random() * needed.length)];
+  public onSealKeyUp(): void {
+    const letter = this.currentLetter;
+    if (letter && letter.stage === 'seal' && letter.sealHolding) {
+      this.releaseWaxSeal();
+    }
+  }
+
+  private distPointToSegment(
+    px: number,
+    py: number,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+  ): number {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 0.0001) return Math.hypot(px - ax, py - ay);
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  }
+
+  private applySmoothAt(vx: number, vy: number, isTap: boolean): void {
+    const letter = this.currentLetter;
+    if (!letter || letter.stage !== 'smooth') return;
+    const rect = this.getPaperRect();
+    const moveDist = isTap ? 28 : Math.hypot(vx - this.prevPointerX, vy - this.prevPointerY);
+    if (!isTap && moveDist < 2) return;
+
+    const smoothBoost = 1 + this.gsm.state.upgrades.glassesChair * 0.18 + (this.isFever ? 1.5 : 0);
+    let anyTouched = false;
+
+    for (const c of letter.creases) {
+      if (c.done) continue;
+      const x1 = rect.cx + c.x1 * rect.w;
+      const y1 = rect.cy + c.y1 * rect.h;
+      const x2 = rect.cx + c.x2 * rect.w;
+      const y2 = rect.cy + c.y2 * rect.h;
+      const d = this.distPointToSegment(vx, vy, x1, y1, x2, y2);
+      if (d <= 44) {
+        anyTouched = true;
+        const delta = (isTap ? 0.55 : Math.min(0.45, moveDist / 95)) * smoothBoost;
+        c.progress = Math.min(1, c.progress + delta);
+        if (c.progress >= 1) {
+          c.done = true;
+          this.sessionStats.lettersSmoothed += 1;
+          this.audio.playLetterSmoothSE(this.combo, letter.word.id === 'daijoubu');
+          this.spawnSparks((x1 + x2) * 0.5, (y1 + y2) * 0.5, letter.word.cssColor, 10);
+          this.ripples.push({
+            x: (x1 + x2) * 0.5,
+            y: (y1 + y2) * 0.5,
+            radius: 12,
+            maxRadius: 56,
+            color: letter.word.cssColor,
+            alpha: 0.78,
+            lineWidth: 2.5,
+          });
+          this.actor.triggerPickupPop();
+        }
+      }
     }
 
-    const rareBoost = this.gsm.state.upgrades.bookshelfWindow * 3.5;
-    const weights = LETTER_WORD_LIST.map((item) =>
-      item.id === 'daijoubu' ? item.weight + rareBoost : item.weight
+    if (anyTouched && !isTap && Math.random() < 0.35) {
+      this.spawnSparks(vx, vy, '#fff2cf', 2);
+    }
+
+    if (letter.creases.every((c) => c.done)) {
+      this.advanceToTrace();
+    }
+  }
+
+  private advanceToTrace(): void {
+    const letter = this.currentLetter;
+    if (!letter) return;
+    letter.stage = 'trace';
+    letter.stageTimer = 0;
+    letter.traceIndex = 0;
+    letter.inkTrail = [];
+    this.actor.setWritingSpot(true);
+    const rect = this.getPaperRect();
+    this.callbacks.onFloatingText('ぴんっと伸びた！', rect.cx, rect.cy - rect.h * 0.42, '#ffe8aa', '羽ペンでなぞろう');
+  }
+
+  private applyTraceAt(vx: number, vy: number): void {
+    const letter = this.currentLetter;
+    if (!letter || letter.stage !== 'trace') return;
+    const rect = this.getPaperRect();
+
+    // Add ink trail point if inside paper bounds
+    if (
+      Math.abs(vx - rect.cx) <= rect.w * 0.52 &&
+      Math.abs(vy - rect.cy) <= rect.h * 0.52
+    ) {
+      const last = letter.inkTrail[letter.inkTrail.length - 1];
+      if (!last || Math.hypot(vx - last.x, vy - last.y) >= 4) {
+        letter.inkTrail.push({ x: vx, y: vy });
+        if (letter.inkTrail.length > 160) letter.inkTrail.shift();
+      }
+    }
+
+    // Generous hit radius for casual comfort, expanded by quillDesk upgrade
+    const hitRadius = 38 + this.gsm.state.upgrades.quillDesk * 4 + (this.isFever ? 12 : 0);
+
+    while (letter.traceIndex < letter.tracePoints.length) {
+      const pt = letter.tracePoints[letter.traceIndex];
+      const tx = rect.cx + pt.nx * rect.w;
+      const ty = rect.cy + pt.ny * rect.h;
+      const d = Math.hypot(vx - tx, vy - ty);
+      if (d <= hitRadius) {
+        letter.traceIndex += 1;
+        const ratio = letter.traceIndex / letter.tracePoints.length;
+        this.audio.playQuillTickSE(ratio);
+        this.spawnSparks(tx, ty, '#ffe199', 8);
+        this.ripples.push({
+          x: tx,
+          y: ty,
+          radius: 8,
+          maxRadius: 38,
+          color: '#ffe199',
+          alpha: 0.75,
+          lineWidth: 2,
+        });
+        this.actor.triggerPickupPop();
+
+        if (letter.traceIndex >= letter.tracePoints.length) {
+          this.advanceToSeal();
+          break;
+        }
+      } else {
+        break;
+      }
+    }
+  }
+
+  private advanceToSeal(): void {
+    const letter = this.currentLetter;
+    if (!letter) return;
+    letter.stage = 'seal';
+    letter.stageTimer = 0;
+    letter.sealHolding = false;
+    letter.sealSize = 0.18;
+    this.actor.setWritingSpot(false);
+    const rect = this.getPaperRect();
+    this.callbacks.onFloatingText(
+      '返事が書けた！',
+      rect.cx,
+      rect.cy - rect.h * 0.42,
+      '#ff9e94',
+      this.isFever ? 'タップで即PERFECT封蝋！' : '赤い封蝋を長押しして離そう'
     );
-    const total = weights.reduce((a, b) => a + b, 0);
-    let r = Math.random() * total;
-    for (let i = 0; i < LETTER_WORD_LIST.length; i++) {
-      r -= weights[i];
-      if (r <= 0) return LETTER_WORD_LIST[i].id;
+  }
+
+  private getPerfectBand(): { min: number; max: number } {
+    const extra = this.gsm.state.upgrades.waxShelf * 0.028;
+    return {
+      min: Math.max(0.55, 0.72 - extra),
+      max: Math.min(1.06, 0.92 + extra),
+    };
+  }
+
+  private releaseWaxSeal(): void {
+    const letter = this.currentLetter;
+    if (!letter || letter.stage !== 'seal') return;
+    letter.sealHolding = false;
+
+    const band = this.getPerfectBand();
+    const s = letter.sealSize;
+    let quality: 'perfect' | 'good' | 'nice' = 'nice';
+    if (s >= band.min && s <= band.max) {
+      quality = 'perfect';
+    } else if (s >= band.min - 0.16 && s <= band.max + 0.16) {
+      quality = 'good';
     }
-    return 'gomen';
+    this.finishWaxSeal(quality);
   }
 
-  private spawnWordLetter(nearCenter = false, forceWord?: LetterWordId): void {
-    const track = HENJIRO_TRACKS[this.audio.currentTrackId];
-    if (this.letters.length >= track.maxActiveLetters && !forceWord) return;
+  private finishWaxSeal(quality: 'perfect' | 'good' | 'nice'): void {
+    const letter = this.currentLetter;
+    if (!letter) return;
 
-    const wordId = forceWord || this.chooseWordId();
-    const def = LETTER_WORD_MAP[wordId];
+    letter.sealQuality = quality;
+    letter.stage = 'flyout';
+    letter.flyProgress = 0;
+    letter.sealHolding = false;
 
-    const angle = Math.random() * Math.PI * 2;
-    const radius = nearCenter ? 1.1 + Math.random() * 1.9 : 1.0 + Math.random() * 3.1;
-    const pos = this.clampToStudy(Math.cos(angle) * radius, Math.sin(angle) * radius * 0.78 + 0.15);
+    const rect = this.getPaperRect();
+    const word = letter.word;
 
-    const group = new THREE.Group();
-    const startY = nearCenter ? 0.55 : 4.2 + Math.random() * 1.4;
-    group.position.set(pos.x, startY, pos.z);
+    const qualityMult = quality === 'perfect' ? 1.5 : quality === 'good' ? 1.2 : 1.0;
+    const comboGain = quality === 'perfect' ? 2 : 1;
+    this.combo += comboGain;
+    if (this.combo > this.sessionStats.maxCombo) this.sessionStats.maxCombo = this.combo;
+    if (this.combo > this.gsm.state.bestCombo) this.gsm.state.bestCombo = this.combo;
 
-    if (wordId === 'daijoubu') {
-      // Radiant star-wax sealed golden letter
-      const star = new THREE.Mesh(
-        this.starGeo,
-        new THREE.MeshStandardMaterial({
-          color: def.colorHex,
-          emissive: def.emissiveHex,
-          emissiveIntensity: 0.9,
-          roughness: 0.2,
-          metalness: 0.35,
-        })
-      );
-      group.add(star);
-    } else {
-      // Cute crumpled parchment letter with colored ribbon & tiny red wax seal
-      const paperMat = new THREE.MeshStandardMaterial({
-        color: def.colorHex,
-        emissive: def.emissiveHex,
-        emissiveIntensity: 0.45,
-        roughness: 0.65,
-      });
-      const env = new THREE.Mesh(this.envBodyGeo, paperMat);
-      env.rotation.set(0.22, Math.random() * Math.PI, 0.14);
-      group.add(env);
+    const comboMult = 1 + Math.min(2.0, this.combo * 0.06);
+    const feverMult = this.isFever ? 2 : 1;
+    const lightGain = Math.round(
+      word.baseValue * 2.4 * qualityMult * comboMult * feverMult * this.gsm.getLightMultiplier()
+    );
+    const scoreGain = Math.round(lightGain * 10);
 
-      const ball = new THREE.Mesh(
-        this.paperBallGeo,
-        new THREE.MeshStandardMaterial({
-          color: 0xf7eed8,
-          emissive: def.emissiveHex,
-          emissiveIntensity: 0.32,
-          roughness: 0.8,
-        })
-      );
-      ball.scale.set(0.75, 0.55, 0.75);
-      ball.position.y = 0.08;
-      group.add(ball);
+    this.gsm.state.light += lightGain;
+    this.gsm.state.totalLightEarned += lightGain;
+    this.gsm.state.totalRepliesSent += 1;
+    this.gsm.state.trayFill = Math.min(this.gsm.getTrayCapacity(), this.gsm.state.trayFill + 2);
 
-      const wax = new THREE.Mesh(
-        this.waxDotGeo,
-        new THREE.MeshStandardMaterial({
-          color: 0xc93a30,
-          emissive: 0x6b140e,
-          emissiveIntensity: 0.45,
-        })
-      );
-      wax.position.y = 0.2;
-      group.add(wax);
+    this.sessionStats.repliesFinished += 1;
+    this.sessionStats.lightEarned += lightGain;
+    this.sessionStats.score += scoreGain;
+    if (quality === 'perfect') {
+      this.sessionStats.blotsCleared += 1; // Track PERFECT seals in the 4th result metric
     }
-
-    const halo = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.studyScene.glowTex,
-        color: def.colorHex,
-        transparent: true,
-        opacity: wordId === 'daijoubu' ? 0.92 : 0.65,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
-    );
-    halo.scale.setScalar(wordId === 'daijoubu' ? 1.55 : 1.12);
-    group.add(halo);
-
-    this.studyScene.worldGroup.add(group);
-    this.letters.push({
-      id: this.nextEntityId++,
-      wordId,
-      group,
-      x: pos.x,
-      y: startY,
-      z: pos.z,
-      vx: (Math.random() - 0.5) * 0.25,
-      vz: (Math.random() - 0.5) * 0.25,
-      age: 0,
-      maxAge: wordId === 'daijoubu' ? 12 : 11,
-      phase: Math.random() * Math.PI * 2,
-      collected: false,
-    });
-  }
-
-  private spawnInkBlot(): void {
-    if (this.isFever || this.blots.length >= 3) return;
-
-    const side = Math.random() < 0.5 ? -1 : 1;
-    const x = side * (PLAY_AREA_HALF_X - 0.2);
-    const z = -1.6 + Math.random() * 4.2;
-    const speed = 1.05 + Math.random() * 0.55;
-    const targetX = -side * 3.6;
-    const targetZ = (Math.random() - 0.5) * 3.0;
-    const dist = Math.max(1, Math.hypot(targetX - x, targetZ - z));
-
-    const group = new THREE.Group();
-    group.position.set(x, 0.68, z);
-
-    const core = new THREE.Mesh(
-      this.blotCoreGeo,
-      new THREE.MeshStandardMaterial({
-        color: 0x20274a,
-        emissive: 0x3b4885,
-        emissiveIntensity: 0.65,
-        roughness: 0.35,
-        transparent: true,
-        opacity: 0.88,
-      })
-    );
-    group.add(core);
-
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.56, 24),
-      new THREE.MeshBasicMaterial({
-        color: 0x7084d4,
-        transparent: true,
-        opacity: 0.55,
-        side: THREE.DoubleSide,
-      })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = -0.62;
-    group.add(ring);
-
-    const mist = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.studyScene.glowTex,
-        color: 0x5c6ec2,
-        transparent: true,
-        opacity: 0.55,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
-    );
-    mist.scale.set(1.5, 1.5, 1);
-    group.add(mist);
-
-    this.studyScene.worldGroup.add(group);
-    this.blots.push({
-      id: this.nextEntityId++,
-      group,
-      x,
-      z,
-      vx: ((targetX - x) / dist) * speed,
-      vz: ((targetZ - z) / dist) * speed,
-      age: 0,
-      maxAge: 9.5,
-      phase: Math.random() * Math.PI * 2,
-      radius: 0.58,
-    });
-  }
-
-  public getComboMultiplier(): number {
-    return 1 + Math.min(2.0, Math.floor(this.combo / 5) * 0.15);
-  }
-
-  private addCombo(delta = 1): void {
-    this.combo += delta;
-    if (this.combo > this.sessionStats.maxCombo) {
-      this.sessionStats.maxCombo = this.combo;
-    }
-    if (this.combo > this.gsm.state.bestCombo) {
-      this.gsm.state.bestCombo = this.combo;
-    }
-    this.callbacks.onComboChange(this.combo, this.getComboMultiplier());
-  }
-
-  private resetCombo(): void {
-    if (this.combo === 0) return;
-    this.combo = 0;
-    this.callbacks.onComboChange(0, 1);
-  }
-
-  private earnLight(baseAmount: number): number {
-    const track = HENJIRO_TRACKS[this.audio.currentTrackId];
-    const feverMult = this.isFever ? 2.0 : 1.0;
-    const total = Math.max(
-      1,
-      Math.round(
-        baseAmount *
-          track.valueMultiplier *
-          this.gsm.getLightMultiplier() *
-          this.getComboMultiplier() *
-          feverMult
-      )
-    );
-    this.gsm.state.light += total;
-    this.gsm.state.totalLightEarned += total;
-    this.sessionStats.lightEarned += total;
-    this.sessionStats.score += total * 10;
     if (this.sessionStats.score > this.gsm.state.bestScore) {
       this.gsm.state.bestScore = this.sessionStats.score;
     }
-    return total;
-  }
 
-  private chargeFever(amount: number): void {
-    if (this.isFever) return;
-    this.feverCharge = Math.min(100, this.feverCharge + amount);
-    this.callbacks.onFeverChange(false, this.feverCharge, 0);
-  }
-
-  private collectLetter(item: ActiveLetterItem): void {
-    if (item.collected) return;
-    item.collected = true;
-    const def = LETTER_WORD_MAP[item.wordId];
-    const isRare = item.wordId === 'daijoubu';
-
-    this.addCombo(1);
-    const gained = this.earnLight(def.baseValue);
-    this.chargeFever(def.feverGain);
-    this.sessionStats.lettersSmoothed += 1;
-
-    // Fill the reply tray
-    const cap = this.gsm.getTrayCapacity();
-    if (this.gsm.state.trayFill < cap) {
-      this.gsm.state.trayFill = Math.min(cap, this.gsm.state.trayFill + (isRare ? 2 : 1));
+    // Fever gauge charge
+    if (!this.isFever) {
+      this.feverGauge = Math.min(100, this.feverGauge + word.feverGain * (quality === 'perfect' ? 2.4 : 1.7));
+      this.callbacks.onFeverChange(false, this.feverGauge, 0);
     }
 
-    // Check active reply order slot
-    let matchedOrder = false;
-    for (let i = 0; i < this.currentOrder.words.length; i++) {
-      if (!this.orderFilled[i] && (this.currentOrder.words[i] === item.wordId || isRare)) {
-        this.orderFilled[i] = true;
-        matchedOrder = true;
-        break;
-      }
-    }
-
-    this.actor.triggerPickupPop();
-    this.audio.playLetterSmoothSE(this.combo, isRare);
-
-    const proj = this.studyScene.projectToScreen(
-      new THREE.Vector3(item.x, item.y + 0.35, item.z),
-      this.fxW,
-      this.fxH
-    );
-    if (proj.visible) {
-      this.spawnFxBurst(proj.x, proj.y, def.cssColor, isRare ? 16 : 9, 'paper');
-      this.callbacks.onFloatingText(
-        `${def.icon} ${def.wordText}`,
-        proj.x,
-        proj.y - 10,
-        def.cssColor,
-        `+${gained} 灯り`
-      );
-    }
-
-    if (matchedOrder) {
-      this.callbacks.onOrderChange(this.currentOrder, [...this.orderFilled]);
-      if (this.orderFilled.every(Boolean)) {
-        this.completeCurrentOrder();
-      }
-    }
-
-    this.callbacks.onStateDirty();
-  }
-
-  private completeCurrentOrder(): void {
-    const order = this.currentOrder;
-    const bonusLight = this.earnLight(order.bonusLight);
-    const seals = order.bonusSeals + Math.floor(this.gsm.state.upgrades.clothesline / 2);
-    this.gsm.state.seals += seals;
-    this.gsm.state.totalOrdersCompleted += 1;
-    this.sessionStats.ordersCompleted += 1;
-    this.sessionStats.sealsEarned += seals;
-    this.chargeFever(16);
-
-    this.actor.triggerCelebrate();
-    this.studyScene.spawnFlyingReplyLetter(new THREE.Vector3(this.posX, 1.15, this.posZ), false);
-    this.studyScene.spawnFlyingReplyLetter(new THREE.Vector3(0, 1.35, -3.4), true);
-    this.audio.playOrderCompleteSE(false);
-
-    const proj = this.studyScene.projectToScreen(
-      new THREE.Vector3(this.posX, 1.75, this.posZ),
-      this.fxW,
-      this.fxH
-    );
-    if (proj.visible) {
-      this.spawnFxBurst(proj.x, proj.y, '#ffe39a', 20, 'wax');
-      this.callbacks.onFloatingText(
-        `💌 返事お届け！ +${bonusLight}`,
-        proj.x,
-        proj.y - 24,
-        '#ffe59e',
-        `+${seals} 心の手紙`
-      );
-    }
-
-    this.callbacks.onOrderCompleted(order.name, order.whisperMessage, seals);
-    this.pickOrder(this.orderIndex + 1);
-    this.callbacks.onStateDirty();
-  }
-
-  private completeWritingSpot(spot: SpotState): void {
-    spot.charge = 100;
-    spot.cooldown = 3.2;
-    spot.writing = false;
-
-    this.addCombo(2);
-    const gained = this.earnLight(52);
-    this.chargeFever(14);
-    this.gsm.state.totalRepliesSent += 1;
-    this.sessionStats.repliesFinished += 1;
-
-    const cap = this.gsm.getTrayCapacity();
-    this.gsm.state.trayFill = Math.min(cap, this.gsm.state.trayFill + 2);
-
-    // Completing a spot also advances 1 unfilled order slot softly!
-    for (let i = 0; i < this.orderFilled.length; i++) {
-      if (!this.orderFilled[i]) {
-        this.orderFilled[i] = true;
-        this.callbacks.onOrderChange(this.currentOrder, [...this.orderFilled]);
-        if (this.orderFilled.every(Boolean)) {
-          this.completeCurrentOrder();
-        }
-        break;
-      }
-    }
-
-    const def = LETTER_DESK_SPOTS[spot.id];
-    this.studyScene.triggerSpotCompleteFX(spot.id);
-    this.actor.triggerCelebrate();
+    // Visual & Audio celebration
     this.audio.playReplyFinishSE();
+    this.actor.triggerCelebrate();
+    this.studyScene.spawnFlyingReplyLetter(new THREE.Vector3(-1.4, 1.35, 0.4), true);
 
-    const proj = this.studyScene.projectToScreen(
-      new THREE.Vector3(def.x, 1.45, def.z),
-      this.fxW,
-      this.fxH
+    const sealLabel =
+      quality === 'perfect'
+        ? `✨ PERFECT SEAL! +${lightGain}`
+        : quality === 'good'
+          ? `💌 GOOD SEAL! +${lightGain}`
+          : `✉️ NICE SEAL! +${lightGain}`;
+    const sealColor =
+      quality === 'perfect' ? '#ffe68c' : quality === 'good' ? '#ff9e94' : '#c8ddff';
+
+    this.callbacks.onFloatingText(sealLabel, rect.cx, rect.cy - 24, sealColor, letter.replyLine);
+    this.spawnSparks(rect.cx, rect.cy, sealColor, quality === 'perfect' ? 24 : 14);
+    this.ripples.push({
+      x: rect.cx,
+      y: rect.cy,
+      radius: 18,
+      maxRadius: quality === 'perfect' ? 120 : 84,
+      color: sealColor,
+      alpha: 0.9,
+      lineWidth: 3.5,
+    });
+
+    // Check active reply order match
+    const matchIdx = this.activeOrder.words.findIndex(
+      (wid, idx) => !this.orderFilled[idx] && (wid === word.id || word.id === 'daijoubu')
     );
-    if (proj.visible) {
-      this.spawnFxBurst(proj.x, proj.y, '#ff8e7e', 18, 'wax');
-      this.callbacks.onFloatingText(
-        `✉️ 封蝋ポンッ！ +${gained}`,
-        proj.x,
-        proj.y - 16,
-        '#ffe4a4',
-        def.whisperLine
-      );
+    if (matchIdx >= 0) {
+      this.orderFilled[matchIdx] = true;
+      this.callbacks.onOrderChange(this.activeOrder, [...this.orderFilled]);
+
+      if (this.orderFilled.every(Boolean)) {
+        const bonusLight = Math.round(this.activeOrder.bonusLight * this.gsm.getLightMultiplier());
+        const bonusSeals = this.activeOrder.bonusSeals;
+        this.gsm.state.light += bonusLight;
+        this.gsm.state.totalLightEarned += bonusLight;
+        this.gsm.state.seals += bonusSeals;
+        this.gsm.state.totalOrdersCompleted += 1;
+
+        this.sessionStats.ordersCompleted += 1;
+        this.sessionStats.lightEarned += bonusLight;
+        this.sessionStats.sealsEarned += bonusSeals;
+
+        this.audio.playOrderCompleteSE(false);
+        this.studyScene.triggerWaxDispatchBurst(new THREE.Vector3(0, 1.2, 0));
+        this.callbacks.onOrderCompleted(
+          this.activeOrder.name,
+          this.activeOrder.whisperMessage,
+          bonusSeals
+        );
+        this.selectOrder(this.activeOrderIndex + 1);
+      }
     }
 
+    // Auto-dispatch tray when full for effortless casual flow
+    if (this.gsm.state.trayFill >= this.gsm.getTrayCapacity()) {
+      this.dispatchWaxTray();
+    }
+
+    this.callbacks.onComboChange(this.combo, comboMult);
     this.callbacks.onStateDirty();
   }
 
-  /** Trigger Quill Flourish (clears nearby ink blots, boosts all writing spots, pulls letters) */
-  public triggerQuillFlourish(): boolean {
-    if (this.flourishCooldown > 0) return false;
-    const cd = this.gsm.getFlourishCooldownSec();
-    this.flourishCooldown = cd;
+  /** Quill Flourish (Space / right button): Elegantly auto-completes the current step! */
+  public triggerQuillFlourish(): void {
+    if (this.flourishCooldown > 0) return;
+    const letter = this.currentLetter;
+    if (!letter || letter.stage === 'flyout') return;
+
+    this.flourishCooldown = this.gsm.getFlourishCooldownSec();
+    this.actor.triggerQuillFlourish(this.gsm.getFlourishRadius());
+    this.audio.playFlourishSE(2);
+
+    const rect = this.getPaperRect();
+    this.spawnSparks(rect.cx, rect.cy, '#ffe89e', 18);
+    this.ripples.push({
+      x: rect.cx,
+      y: rect.cy,
+      radius: 20,
+      maxRadius: 150,
+      color: '#ffe89e',
+      alpha: 0.85,
+      lineWidth: 3.5,
+    });
+
+    if (letter.stage === 'smooth') {
+      for (const c of letter.creases) {
+        if (!c.done) {
+          c.progress = 1;
+          c.done = true;
+          this.sessionStats.lettersSmoothed += 1;
+        }
+      }
+      this.advanceToTrace();
+    } else if (letter.stage === 'trace') {
+      letter.traceIndex = letter.tracePoints.length;
+      this.advanceToSeal();
+    } else if (letter.stage === 'seal') {
+      this.finishWaxSeal('perfect');
+    }
+
     this.callbacks.onFlourishCooldownChange(0, false);
-
-    const radius = this.gsm.getFlourishRadius();
-    this.actor.triggerQuillFlourish(radius);
-
-    // Purify nearby ink blots into sparkling bonus light & rare letters
-    let cleared = 0;
-    for (let i = this.blots.length - 1; i >= 0; i--) {
-      const b = this.blots[i];
-      if (Math.hypot(b.x - this.posX, b.z - this.posZ) <= radius) {
-        this.studyScene.worldGroup.remove(b.group);
-        this.blots.splice(i, 1);
-        cleared += 1;
-        this.sessionStats.blotsCleared += 1;
-        this.addCombo(1);
-        const bonus = this.earnLight(34);
-        this.chargeFever(8);
-        const bp = this.studyScene.projectToScreen(new THREE.Vector3(b.x, 0.9, b.z), this.fxW, this.fxH);
-        if (bp.visible) {
-          this.spawnFxBurst(bp.x, bp.y, '#a8ccff', 12, 'spark');
-          this.callbacks.onFloatingText(`✨ インク浄化 +${bonus}`, bp.x, bp.y, '#b8d8ff');
-        }
-      }
-    }
-
-    // Gently boost all 4 writing spots and pull nearby letters straight to Henjiro
-    for (const s of this.spots) {
-      if (s.cooldown <= 0 && s.charge < 100) {
-        s.charge = Math.min(100, s.charge + 24);
-        if (s.charge >= 100) {
-          this.completeWritingSpot(s);
-        }
-      }
-    }
-
-    for (const l of this.letters) {
-      if (!l.collected && Math.hypot(l.x - this.posX, l.z - this.posZ) <= radius * 0.95) {
-        this.collectLetter(l);
-      }
-    }
-
-    const p = this.studyScene.projectToScreen(new THREE.Vector3(this.posX, 0.8, this.posZ), this.fxW, this.fxH);
-    if (p.visible) {
-      this.fxParticles.push({
-        x: p.x,
-        y: p.y,
-        vx: 0,
-        vy: 0,
-        size: 32,
-        color: '#ffe09c',
-        alpha: 0.92,
-        life: 0,
-        maxLife: 0.52,
-        kind: 'ring',
-      });
-    }
-
-    this.audio.playFlourishSE(cleared);
-    this.studyScene.triggerShake(0.14, 0.08);
-    this.callbacks.onStateDirty();
-    return true;
   }
 
-  /** Dispatch all 12 letters in the reply tray with a red wax seal! */
   public dispatchWaxTray(): boolean {
     const cap = this.gsm.getTrayCapacity();
     if (this.gsm.state.trayFill < cap) return false;
 
     this.gsm.state.trayFill = 0;
-    const sealsEarned = this.gsm.getSealsPerDispatch();
-    this.gsm.state.seals += sealsEarned;
+    const seals = this.gsm.getSealsPerDispatch();
+    this.gsm.state.seals += seals;
     this.gsm.state.totalWaxDispatches += 1;
-    this.gsm.state.totalRepliesSent += 3;
     this.sessionStats.waxDispatches += 1;
-    this.sessionStats.sealsEarned += sealsEarned;
+    this.sessionStats.sealsEarned += seals;
 
-    const bonusLight = this.earnLight(125);
-    this.chargeFever(22);
-
-    this.actor.triggerCelebrate();
-    this.studyScene.triggerWaxDispatchBurst(new THREE.Vector3(this.posX, 0.9, this.posZ));
     this.audio.playWaxDispatchSE();
+    this.actor.triggerCelebrate();
+    this.studyScene.triggerWaxDispatchBurst(new THREE.Vector3(-1.2, 1.3, 0.3));
 
-    const p = this.studyScene.projectToScreen(new THREE.Vector3(this.posX, 1.6, this.posZ), this.fxW, this.fxH);
-    if (p.visible) {
-      this.spawnFxBurst(p.x, p.y, '#ff7d6e', 26, 'wax');
-      this.callbacks.onFloatingText(
-        `📮 封蝋ポスト便 発送！ +${sealsEarned} 心の手紙`,
-        p.x,
-        p.y - 26,
-        '#ffcaa2',
-        `+${bonusLight} ことばの灯り`
-      );
-    }
-
+    const rect = this.getPaperRect();
+    this.callbacks.onFloatingText(
+      `📮 ポスト便お届け！ +${seals} 心の手紙`,
+      rect.cx,
+      rect.cy - rect.h * 0.48,
+      '#ffd88a'
+    );
     this.callbacks.onStateDirty();
     return true;
   }
 
-  /** Activate MOONLIGHT REPLY fever */
   public activateFever(): boolean {
-    if (this.isFever || this.feverCharge < 100) return false;
+    if (this.isFever || this.feverGauge < 100) return false;
     this.isFever = true;
-    this.feverCharge = 100;
+    this.feverGauge = 100;
     this.feverRemaining = this.gsm.getFeverDurationSec();
-
-    // Transform all ink blots into rare 'daijoubu' star-wax letters!
-    for (const b of this.blots) {
-      this.studyScene.worldGroup.remove(b.group);
-      this.spawnWordLetter(true, 'daijoubu');
-    }
-    this.blots = [];
-
-    this.actor.triggerCelebrate();
     this.audio.playFeverSE();
+    this.actor.triggerCelebrate();
     this.studyScene.triggerShake(0.28, 0.14);
     this.callbacks.onFeverChange(true, 100, this.feverRemaining);
     return true;
   }
 
-  private spawnFxBurst(
-    x: number,
-    y: number,
-    color: string,
-    count: number,
-    kind: 'spark' | 'paper' | 'wax'
-  ): void {
+  private spawnSparks(x: number, y: number, color: string, count: number): void {
     for (let i = 0; i < count; i++) {
-      const a = Math.random() * Math.PI * 2;
+      const ang = Math.random() * Math.PI * 2;
       const spd = 45 + Math.random() * 145;
-      this.fxParticles.push({
+      this.particles.push({
         x,
         y,
-        vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd - 35,
-        size: kind === 'paper' ? 5 + Math.random() * 5 : 3 + Math.random() * 4.5,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 24,
+        size: 2 + Math.random() * 3.2,
         color,
-        alpha: 1,
         life: 0,
-        maxLife: 0.45 + Math.random() * 0.4,
-        kind,
+        maxLife: 0.42 + Math.random() * 0.32,
       });
     }
   }
 
-  public update(elapsed: number, dt: number, beatFloat: number, active: boolean): void {
-    // Update flourish cooldown
+  public update(elapsed: number, dt: number, _beatFloat: number, active: boolean): void {
+    // Update cooldown
     if (this.flourishCooldown > 0) {
-      const cdMax = this.gsm.getFlourishCooldownSec();
       this.flourishCooldown = Math.max(0, this.flourishCooldown - dt);
-      const pct = 1 - this.flourishCooldown / Math.max(0.1, cdMax);
+      const maxCd = this.gsm.getFlourishCooldownSec();
+      const pct = Math.min(1, 1 - this.flourishCooldown / maxCd);
       this.callbacks.onFlourishCooldownChange(pct, this.flourishCooldown <= 0);
     }
 
-    if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
-
-    // Passive light generation from glassesChair
-    if (active && this.gsm.state.upgrades.glassesChair > 0) {
-      this.passiveAccum += dt * this.gsm.state.upgrades.glassesChair * 4;
-      if (this.passiveAccum >= 1) {
-        const gain = Math.floor(this.passiveAccum);
-        this.passiveAccum -= gain;
-        this.gsm.state.light += gain;
-        this.gsm.state.totalLightEarned += gain;
-        this.sessionStats.lightEarned += gain;
-        this.callbacks.onStateDirty();
-      }
-    }
-
-    // Fever countdown
+    // Update fever timer
     if (this.isFever && active) {
       this.feverRemaining = Math.max(0, this.feverRemaining - dt);
-      const dur = this.gsm.getFeverDurationSec();
-      const pct = (this.feverRemaining / Math.max(1, dur)) * 100;
-      this.callbacks.onFeverChange(true, pct, this.feverRemaining);
+      const pct = (this.feverRemaining / Math.max(1, this.gsm.getFeverDurationSec())) * 100;
       if (this.feverRemaining <= 0) {
         this.isFever = false;
-        this.feverCharge = 0;
+        this.feverGauge = 0;
         this.callbacks.onFeverChange(false, 0, 0);
-      }
-    }
-
-    // Player steering (keyboard or pointer target)
-    let moveX = 0;
-    let moveZ = 0;
-    if (active) {
-      if (this.keys.left) moveX -= 1;
-      if (this.keys.right) moveX += 1;
-      if (this.keys.up) moveZ -= 1;
-      if (this.keys.down) moveZ += 1;
-
-      const maxSpeed = this.isFever ? 6.4 : 5.2;
-      if (moveX !== 0 || moveZ !== 0) {
-        const len = Math.hypot(moveX, moveZ);
-        this.velX = (moveX / len) * maxSpeed;
-        this.velZ = (moveZ / len) * maxSpeed;
-      } else if (this.pointerTarget) {
-        const dx = this.pointerTarget.x - this.posX;
-        const dz = this.pointerTarget.z - this.posZ;
-        const dist = Math.hypot(dx, dz);
-        if (dist > 0.14) {
-          const spd = Math.min(maxSpeed, dist * 5.8);
-          this.velX = (dx / dist) * spd;
-          this.velZ = (dz / dist) * spd;
-        } else {
-          this.velX *= 0.6;
-          this.velZ *= 0.6;
-          if (this.pointerTarget.spotId === null) {
-            this.pointerTarget = null;
-          }
-        }
       } else {
-        this.velX *= Math.exp(-10 * dt);
-        this.velZ *= Math.exp(-10 * dt);
+        this.callbacks.onFeverChange(true, pct, this.feverRemaining);
       }
-
-      const next = this.clampToStudy(this.posX + this.velX * dt, this.posZ + this.velZ * dt);
-      this.posX = next.x;
-      this.posZ = next.z;
     }
 
-    // Beat-synced spawning
-    if (active) {
-      const track = HENJIRO_TRACKS[this.audio.currentTrackId];
-      if (beatFloat >= this.nextLetterBeat) {
-        this.nextLetterBeat = beatFloat + (this.isFever ? track.spawnEveryBeats * 0.72 : track.spawnEveryBeats);
-        this.spawnWordLetter(false);
-      }
-      if (beatFloat >= this.nextBlotBeat) {
-        this.nextBlotBeat = beatFloat + (5.2 + Math.random() * 2.8);
-        if (Math.random() < track.blotRate * 2.4) {
-          this.spawnInkBlot();
+    // Update active letter animation & seal growth
+    if (active && this.currentLetter) {
+      const letter = this.currentLetter;
+      letter.enterAnim = Math.min(1, letter.enterAnim + dt * 4.2);
+      letter.stageTimer += dt;
+
+      if (letter.stage === 'seal' && letter.sealHolding) {
+        letter.sealSize += letter.sealGrowSpeed * dt;
+        if (letter.sealSize >= 1.24) {
+          // Auto-release gently if held too long
+          this.releaseWaxSeal();
+        }
+      } else if (letter.stage === 'flyout') {
+        letter.flyProgress += dt * 2.5;
+        if (letter.flyProgress >= 1) {
+          this.spawnNextLetter();
         }
       }
     }
 
-    // Update 4 writing spots
-    const reach = this.gsm.getReachRadius();
-    const writeRate = this.gsm.getWriteRate();
-    const track = HENJIRO_TRACKS[this.audio.currentTrackId];
-    let writingAnySpot = false;
-    let activeWriteSpotPos: { x: number; z: number } | null = null;
-
-    for (const spot of this.spots) {
-      const def = LETTER_DESK_SPOTS[spot.id];
-      const dist = Math.hypot(this.posX - def.x, this.posZ - def.z);
-      if (spot.cooldown > 0) {
-        spot.cooldown = Math.max(0, spot.cooldown - dt);
-        spot.writing = false;
-        this.studyScene.setSpotVisualState(spot.id, 100, false, elapsed);
-        continue;
-      }
-
-      if (active) {
-        if (this.isFever) {
-          // Moonlight fever gently writes all 4 spots automatically!
-          spot.charge = Math.min(100, spot.charge + writeRate * 0.36 * dt);
-          spot.writing = true;
-          if (spot.charge >= 100) {
-            this.completeWritingSpot(spot);
-          }
-        } else if (dist <= reach * 0.96) {
-          spot.writing = true;
-          writingAnySpot = true;
-          activeWriteSpotPos = { x: def.x, z: def.z };
-          spot.charge = Math.min(100, spot.charge + writeRate * dt);
-          spot.tickAccum += dt;
-          if (spot.tickAccum >= 0.22) {
-            spot.tickAccum = 0;
-            this.audio.playQuillTickSE(spot.charge / 100);
-          }
-          if (spot.charge >= 100) {
-            this.completeWritingSpot(spot);
-          }
-        } else {
-          spot.writing = false;
-          spot.tickAccum = 0;
-          spot.charge = Math.max(8, spot.charge - track.spotFadeSpeed * dt);
-        }
-      } else {
-        spot.writing = false;
-      }
-
-      this.studyScene.setSpotVisualState(spot.id, spot.charge, spot.writing, elapsed);
-    }
-
-    this.actor.setWritingSpot(writingAnySpot);
-    this.actor.setMotion(this.posX, this.posZ, this.velX, this.velZ, dt, activeWriteSpotPos);
-
-    // Update falling & floating word letters
-    const pickupDist = reach * 0.92;
-    for (let i = this.letters.length - 1; i >= 0; i--) {
-      const l = this.letters[i];
-      l.age += dt;
-      if (l.collected || l.age >= l.maxAge) {
-        this.studyScene.worldGroup.remove(l.group);
-        this.letters.splice(i, 1);
-        continue;
-      }
-
-      // Gently flutter down from the top slot until hovering at waist height
-      const hoverY = 0.52 + Math.sin(elapsed * 2.8 + l.phase) * 0.11;
-      if (l.y > hoverY + 0.04) {
-        l.y = Math.max(hoverY, l.y - 2.35 * dt);
-        l.x += Math.sin(elapsed * 3.2 + l.phase) * 0.45 * dt;
-      } else {
-        l.y = hoverY;
-        l.x += l.vx * dt;
-        l.z += l.vz * dt;
-      }
-
-      // Magnetic pull during MOONLIGHT REPLY fever or when very close
-      const dx = this.posX - l.x;
-      const dz = this.posZ - l.z;
-      const dist = Math.hypot(dx, dz);
-      if (active && (this.isFever || dist < reach * 1.35)) {
-        const pull = this.isFever ? 6.8 : 3.2;
-        l.x += (dx / Math.max(0.1, dist)) * pull * dt;
-        l.z += (dz / Math.max(0.1, dist)) * pull * dt;
-      }
-
-      const clamped = this.clampToStudy(l.x, l.z);
-      l.x = clamped.x;
-      l.z = clamped.z;
-      l.group.position.set(l.x, l.y, l.z);
-      l.group.rotation.y = elapsed * 1.4 + l.phase;
-
-      // Fade warning scale near end of lifetime
-      const rem = l.maxAge - l.age;
-      const s = rem < 1.8 ? 0.72 + Math.sin(elapsed * 16) * 0.18 : 1;
-      l.group.scale.setScalar(s);
-
-      if (active && dist <= pickupDist && l.y < 1.85) {
-        this.collectLetter(l);
-      }
-    }
-
-    // Update hesitation ink blots
-    for (let i = this.blots.length - 1; i >= 0; i--) {
-      const b = this.blots[i];
-      b.age += dt;
-      b.x += b.vx * dt;
-      b.z += b.vz * dt;
-      b.group.position.set(b.x, 0.68 + Math.sin(elapsed * 3.4 + b.phase) * 0.14, b.z);
-      b.group.rotation.y = elapsed * 1.8 + b.phase;
-      b.group.rotation.x = Math.sin(elapsed * 2 + b.phase) * 0.3;
-
-      if (b.age >= b.maxAge || Math.abs(b.x) > PLAY_AREA_HALF_X + 1.2) {
-        this.studyScene.worldGroup.remove(b.group);
-        this.blots.splice(i, 1);
-        continue;
-      }
-
-      if (active && this.invulnTimer <= 0 && !this.isFever) {
-        const dist = Math.hypot(b.x - this.posX, b.z - this.posZ);
-        if (dist < b.radius + 0.42) {
-          this.studyScene.worldGroup.remove(b.group);
-          this.blots.splice(i, 1);
-          this.invulnTimer = 1.1;
-
-          const proj = this.studyScene.projectToScreen(
-            new THREE.Vector3(this.posX, 1.3, this.posZ),
-            this.fxW,
-            this.fxH
-          );
-          if (this.shieldsRemaining > 0) {
-            this.shieldsRemaining -= 1;
-            this.callbacks.onShieldChange(this.shieldsRemaining);
-            this.audio.playBlotHitSE(true);
-            if (proj.visible) {
-              this.spawnFxBurst(proj.x, proj.y, '#a6ccff', 14, 'spark');
-              this.callbacks.onFloatingText('👓 まもり発動！', proj.x, proj.y - 16, '#b8d8ff');
-            }
-          } else {
-            this.resetCombo();
-            this.actor.triggerHitFlash();
-            this.audio.playBlotHitSE(false);
-            this.studyScene.triggerShake(0.22, 0.14);
-            if (proj.visible) {
-              this.spawnFxBurst(proj.x, proj.y, '#7b8bd4', 12, 'spark');
-              this.callbacks.onFloatingText('インク染み…！', proj.x, proj.y - 16, '#9eb0f5', '🪶で浄化しよう');
-            }
-          }
-        }
-      }
-    }
-
-    this.renderFxOverlay(elapsed, dt, active);
-  }
-
-  private renderFxOverlay(elapsed: number, dt: number, active: boolean): void {
-    const ctx = this.fxCtx;
-    ctx.clearRect(0, 0, this.fxW, this.fxH);
-
-    // Subtle moonlight golden border glow during fever
-    if (this.isFever && active) {
-      const gr = ctx.createRadialGradient(
-        this.fxW * 0.5,
-        this.fxH * 0.5,
-        Math.min(this.fxW, this.fxH) * 0.34,
-        this.fxW * 0.5,
-        this.fxH * 0.5,
-        Math.max(this.fxW, this.fxH) * 0.68
-      );
-      gr.addColorStop(0, 'rgba(255, 230, 150, 0)');
-      gr.addColorStop(1, `rgba(255, 212, 120, ${(0.22 + 0.08 * Math.sin(elapsed * 6)).toFixed(3)})`);
-      ctx.fillStyle = gr;
-      ctx.fillRect(0, 0, this.fxW, this.fxH);
-    }
-
-    // Draw 4 writing spot HUD gauges + golden quill stream when writing
-    if (active) {
-      this.actor.getQuillOriginWorldPos(this.tmpQuillVec);
-      const quillScr = this.studyScene.projectToScreen(this.tmpQuillVec, this.fxW, this.fxH);
-
-      for (const spot of this.spots) {
-        const def = LETTER_DESK_SPOTS[spot.id];
-        const yOff = spot.id === 0 ? 1.85 : 1.28;
-        const scr = this.studyScene.projectToScreen(
-          new THREE.Vector3(def.x, yOff, def.z),
-          this.fxW,
-          this.fxH
-        );
-        if (!scr.visible) continue;
-
-        // Golden ink ribbon from Henjiro's quill to the spot being written
-        if (spot.writing && quillScr.visible && !this.isFever) {
-          ctx.save();
-          ctx.strokeStyle = 'rgba(255, 222, 142, 0.85)';
-          ctx.lineWidth = 3;
-          ctx.shadowColor = '#ffd27a';
-          ctx.shadowBlur = 10;
-          ctx.beginPath();
-          ctx.moveTo(quillScr.x, quillScr.y);
-          const mx = (quillScr.x + scr.x) * 0.5;
-          const my = (quillScr.y + scr.y) * 0.5 - 24 + Math.sin(elapsed * 14) * 5;
-          ctx.quadraticCurveTo(mx, my, scr.x, scr.y + 8);
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        // Compact pill gauge above each spot
-        const pillW = 86;
-        const pillH = 22;
-        const px = scr.x - pillW / 2;
-        const py = scr.y - 26;
-        const low = spot.charge < 35 && spot.cooldown <= 0;
-
-        ctx.save();
-        ctx.fillStyle = 'rgba(14, 18, 36, 0.82)';
-        ctx.strokeStyle =
-          spot.cooldown > 0
-            ? 'rgba(255, 224, 148, 0.85)'
-            : low
-              ? `rgba(146, 186, 255, ${(0.65 + 0.35 * Math.sin(elapsed * 8)).toFixed(2)})`
-              : 'rgba(255, 206, 138, 0.52)';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.roundRect(px, py, pillW, pillH, 11);
-        ctx.fill();
-        ctx.stroke();
-
-        // Inner progress bar
-        const pct = spot.cooldown > 0 ? 1 : spot.charge / 100;
-        const barW = (pillW - 8) * Math.max(0, Math.min(1, pct));
-        ctx.fillStyle =
-          spot.cooldown > 0
-            ? '#f07868'
-            : spot.writing
-              ? '#ffd67a'
-              : low
-                ? '#7aa4f0'
-                : '#e8b66c';
-        ctx.beginPath();
-        ctx.roundRect(px + 4, py + pillH - 6, barW, 3.5, 2);
-        ctx.fill();
-
-        // Label
-        ctx.font = '700 10px "Zen Maru Gothic", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = spot.cooldown > 0 ? '#ffe7b8' : low ? '#cfe0ff' : '#faf0e0';
-        const txt =
-          spot.cooldown > 0
-            ? '封蝋済 ✉️'
-            : spot.writing
-              ? `執筆中 ${Math.round(spot.charge)}%`
-              : low
-                ? `${def.shortName} 書きかけ!`
-                : def.shortName;
-        ctx.fillText(txt, scr.x, py + 9);
-        ctx.restore();
-      }
-    }
-
-    // Update & render 2D FX particles
-    for (let i = this.fxParticles.length - 1; i >= 0; i--) {
-      const p = this.fxParticles[i];
+    // Update particles
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
       p.life += dt;
       if (p.life >= p.maxLife) {
-        this.fxParticles.splice(i, 1);
+        this.particles.splice(i, 1);
         continue;
       }
-      const u = p.life / p.maxLife;
-      const a = (1 - u) * p.alpha;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      if (p.kind !== 'ring') p.vy += 150 * dt;
+      p.vy += 120 * dt;
+    }
 
-      ctx.save();
-      ctx.globalAlpha = a;
-      if (p.kind === 'ring') {
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = 4 * (1 - u);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size + u * 150, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (p.kind === 'paper') {
-        ctx.translate(p.x, p.y);
-        ctx.rotate(u * 6);
-        ctx.fillStyle = p.color;
-        ctx.fillRect(-p.size * 0.65, -p.size * 0.42, p.size * 1.3, p.size * 0.84);
-      } else if (p.kind === 'wax') {
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (1 - u * 0.35), 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (1 - u * 0.4), 0, Math.PI * 2);
-        ctx.fill();
+    // Update ripples
+    for (let i = this.ripples.length - 1; i >= 0; i--) {
+      const r = this.ripples[i];
+      r.radius += (r.maxRadius - r.radius) * Math.min(1, dt * 8.5);
+      r.alpha -= dt * 1.9;
+      if (r.alpha <= 0.02) {
+        this.ripples.splice(i, 1);
       }
+    }
+
+    this.renderFx(elapsed, active);
+  }
+
+  private renderFx(elapsed: number, active: boolean): void {
+    const ctx = this.fxCtx;
+    ctx.clearRect(0, 0, this.fxWidth, this.fxHeight);
+    if (!active) return;
+
+    const letter = this.currentLetter;
+    if (letter) {
+      this.drawLetterWorkspace(ctx, letter, elapsed);
+    }
+
+    // Draw ripples
+    for (const r of this.ripples) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
+      ctx.strokeStyle = r.color;
+      ctx.globalAlpha = Math.max(0, r.alpha);
+      ctx.lineWidth = r.lineWidth;
+      ctx.stroke();
       ctx.restore();
     }
+
+    // Draw spark particles
+    for (const p of this.particles) {
+      const alpha = 1 - p.life / p.maxLife;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, alpha);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * (0.4 + alpha * 0.6), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  private drawLetterWorkspace(
+    ctx: CanvasRenderingContext2D,
+    letter: ActiveLetterCraft,
+    elapsed: number
+  ): void {
+    const rect = this.getPaperRect();
+    const enterEase = 1 - Math.pow(1 - letter.enterAnim, 3);
+
+    let cx = rect.cx;
+    let cy = rect.cy - (1 - enterEase) * 58;
+    let scale = 0.88 + enterEase * 0.12;
+    let rot = (1 - enterEase) * -0.06;
+    let alpha = enterEase;
+
+    if (letter.stage === 'flyout') {
+      const u = letter.flyProgress;
+      const ease = u * u;
+      cx = rect.cx + ease * (this.fxWidth * 0.36);
+      cy = rect.cy - ease * (this.fxHeight * 0.38) - Math.sin(u * Math.PI) * 35;
+      scale = 1 - ease * 0.62;
+      rot = ease * 0.42;
+      alpha = Math.max(0, 1 - u * 1.15);
+    }
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+
+    const w = rect.w;
+    const h = rect.h;
+    const hw = w / 2;
+    const hh = h / 2;
+
+    // Soft desk mat aura
+    ctx.shadowColor = this.isFever ? 'rgba(255, 224, 138, 0.55)' : 'rgba(10, 14, 28, 0.65)';
+    ctx.shadowBlur = this.isFever ? 28 : 22;
+    ctx.shadowOffsetY = 10;
+
+    // Paper or Folded Envelope body
+    const isEnvelope = letter.stage === 'seal' || letter.stage === 'flyout';
+    const paperGrad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+    if (isEnvelope) {
+      paperGrad.addColorStop(0, '#fff7e6');
+      paperGrad.addColorStop(1, '#efd9b8');
+    } else {
+      paperGrad.addColorStop(0, '#fffaf0');
+      paperGrad.addColorStop(1, '#f4e3c5');
+    }
+
+    this.roundRect(ctx, -hw, -hh, w, h, 14);
+    ctx.fillStyle = paperGrad;
+    ctx.fill();
+
+    // Reset shadow for crisp interior drawing
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    // Decorative gold border
+    ctx.strokeStyle = this.isFever ? '#f5c249' : letter.word.cssColor;
+    ctx.lineWidth = this.isFever ? 3 : 2;
+    this.roundRect(ctx, -hw + 6, -hh + 6, w - 12, h - 12, 10);
+    ctx.stroke();
+
+    // Top step header bar inside paper
+    const stepNum = letter.stage === 'smooth' ? 1 : letter.stage === 'trace' ? 2 : 3;
+    const stepText =
+      letter.stage === 'smooth'
+        ? 'STEP 1/3  シワをスワイプで伸ばそう'
+        : letter.stage === 'trace'
+          ? 'STEP 2/3  光の点を一筆でなぞろう'
+          : this.isFever
+            ? 'STEP 3/3  タップで即PERFECT封蝋！'
+            : 'STEP 3/3  封蝋を長押し→金の輪で離そう';
+
+    ctx.fillStyle = 'rgba(72, 46, 32, 0.08)';
+    this.roundRect(ctx, -hw + 14, -hh + 12, w - 28, 30, 8);
+    ctx.fill();
+
+    ctx.fillStyle = '#5c3b28';
+    ctx.font = '700 13px "Zen Maru Gothic", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${letter.word.icon} 「${letter.word.wordText}」`, -hw + 22, -hh + 27);
+
+    ctx.fillStyle = stepNum === 3 ? '#b53a32' : '#7b5136';
+    ctx.font = '700 11.5px "Zen Maru Gothic", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(stepText, hw - 22, -hh + 27);
+
+    // Subtle paper ruled lines for step 1 & 2
+    if (!isEnvelope) {
+      ctx.strokeStyle = 'rgba(138, 104, 72, 0.14)';
+      ctx.lineWidth = 1;
+      for (let row = -1; row <= 2; row++) {
+        const ly = row * 34 + 10;
+        ctx.beginPath();
+        ctx.moveTo(-hw + 26, ly);
+        ctx.lineTo(hw - 26, ly);
+        ctx.stroke();
+      }
+    }
+
+    // === STAGE 1: SMOOTH CREASES ===
+    if (letter.stage === 'smooth') {
+      // Subtle crumpled shadow overlay proportional to remaining creases
+      const remaining = letter.creases.filter((c) => !c.done).length;
+      if (remaining > 0) {
+        ctx.fillStyle = `rgba(110, 78, 52, ${(remaining * 0.035).toFixed(3)})`;
+        ctx.fillRect(-hw + 14, -hh + 46, w - 28, h - 60);
+      }
+
+      for (const c of letter.creases) {
+        const x1 = c.x1 * w;
+        const y1 = c.y1 * h + 14;
+        const x2 = c.x2 * w;
+        const y2 = c.y2 * h + 14;
+
+        if (c.done) {
+          ctx.strokeStyle = 'rgba(130, 196, 150, 0.35)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 6]);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          // Crumpled fold shadow
+          ctx.strokeStyle = 'rgba(92, 62, 42, 0.45)';
+          ctx.lineWidth = 7 * (1 - c.progress * 0.6);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(x1, y1 + 3);
+          ctx.lineTo(x2, y2 + 3);
+          ctx.stroke();
+
+          // Glowing swipe guide along crease
+          const pulse = 0.65 + 0.35 * Math.sin(elapsed * 6);
+          ctx.strokeStyle = `rgba(232, 134, 90, ${pulse.toFixed(2)})`;
+          ctx.lineWidth = 3.5;
+          ctx.setLineDash([10, 7]);
+          ctx.lineDashOffset = -elapsed * 32;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Swipe arrow indicator
+          const mx = (x1 + x2) * 0.5;
+          const my = (y1 + y2) * 0.5;
+          ctx.fillStyle = '#c85a3c';
+          ctx.font = '700 12px "Zen Maru Gothic", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('⇄ こすって伸ばす', mx, my - 12);
+        }
+      }
+    }
+
+    // === STAGE 2: ONE-STROKE QUILL TRACE ===
+    if (letter.stage === 'trace') {
+      // Gentle reply whisper line at bottom of paper
+      ctx.fillStyle = 'rgba(104, 72, 48, 0.72)';
+      ctx.font = '500 14px "Shippori Mincho", serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`「${letter.replyLine}」`, 0, hh - 24);
+
+      // Dashed guide path connecting trace points
+      ctx.strokeStyle = 'rgba(182, 128, 72, 0.36)';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([8, 8]);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      letter.tracePoints.forEach((pt, idx) => {
+        const px = pt.nx * w;
+        const py = pt.ny * h + 10;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Completed golden ink segments
+      if (letter.traceIndex > 1) {
+        ctx.strokeStyle = '#d98a2b';
+        ctx.lineWidth = 5.5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < letter.traceIndex; i++) {
+          const pt = letter.tracePoints[i];
+          const px = pt.nx * w;
+          const py = pt.ny * h + 10;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+
+      // Live player ink trail (converted to local coords)
+      if (letter.inkTrail.length > 1) {
+        ctx.strokeStyle = 'rgba(217, 138, 43, 0.72)';
+        ctx.lineWidth = 4.5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        letter.inkTrail.forEach((p, idx) => {
+          const lx = p.x - cx;
+          const ly = p.y - cy;
+          if (idx === 0) ctx.moveTo(lx, ly);
+          else ctx.lineTo(lx, ly);
+        });
+        ctx.stroke();
+      }
+
+      // Trace checkpoint nodes
+      letter.tracePoints.forEach((pt, idx) => {
+        const px = pt.nx * w;
+        const py = pt.ny * h + 10;
+        const reached = idx < letter.traceIndex;
+        const isNext = idx === letter.traceIndex;
+
+        if (isNext) {
+          const pulse = 1 + 0.22 * Math.sin(elapsed * 7.5);
+          ctx.beginPath();
+          ctx.arc(px, py, 20 * pulse, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(235, 148, 52, 0.78)';
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        }
+
+        ctx.beginPath();
+        ctx.arc(px, py, isNext ? 13 : reached ? 9 : 10, 0, Math.PI * 2);
+        ctx.fillStyle = reached ? '#f2b544' : isNext ? '#e06b4f' : '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = reached ? '#fff7dc' : '#b87642';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        ctx.fillStyle = reached || isNext ? '#ffffff' : '#8a5a38';
+        ctx.font = '700 11px "Zen Maru Gothic", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(reached ? '✓' : String(idx + 1), px, py + 0.5);
+      });
+    }
+
+    // === STAGE 3: RED WAX SEAL STAMP ===
+    if (isEnvelope) {
+      // Envelope diagonal flap lines
+      ctx.strokeStyle = 'rgba(150, 112, 76, 0.35)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-hw + 10, -hh + 48);
+      ctx.lineTo(0, 18);
+      ctx.lineTo(hw - 10, -hh + 48);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-hw + 10, hh - 10);
+      ctx.lineTo(-22, 6);
+      ctx.moveTo(hw - 10, hh - 10);
+      ctx.lineTo(22, 6);
+      ctx.stroke();
+
+      const sealY = 16;
+      const baseR = 54;
+      const band = this.getPerfectBand();
+
+      // Target PERFECT golden ring band
+      if (letter.stage === 'seal') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(0, sealY, baseR * ((band.min + band.max) * 0.5), 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(242, 181, 68, 0.42)';
+        ctx.lineWidth = baseR * (band.max - band.min);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(0, sealY, baseR * band.min, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(242, 181, 68, 0.85)';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(0, sealY, baseR * band.max, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Growing red molten wax circle
+      const waxR = Math.max(12, baseR * letter.sealSize);
+      const inPerfect = letter.sealSize >= band.min && letter.sealSize <= band.max;
+      const waxGrad = ctx.createRadialGradient(-waxR * 0.25, sealY - waxR * 0.25, 2, 0, sealY, waxR);
+      waxGrad.addColorStop(0, inPerfect ? '#ff6f61' : '#e04842');
+      waxGrad.addColorStop(1, inPerfect ? '#b82520' : '#8f1d1d');
+
+      ctx.beginPath();
+      ctx.arc(0, sealY, waxR, 0, Math.PI * 2);
+      ctx.fillStyle = waxGrad;
+      ctx.fill();
+      ctx.strokeStyle = inPerfect ? '#ffe68c' : '#f5b7aa';
+      ctx.lineWidth = inPerfect ? 3 : 2;
+      ctx.stroke();
+
+      // Inner embossed emblem
+      ctx.fillStyle = '#fff3d6';
+      ctx.font = `700 ${Math.round(Math.max(14, waxR * 0.52))}px "Zen Maru Gothic", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(letter.sealQuality === 'perfect' ? '★' : '♥', 0, sealY + 1);
+
+      // Prompt text below wax
+      if (letter.stage === 'seal') {
+        ctx.fillStyle = letter.sealHolding && inPerfect ? '#c27b14' : '#6b422a';
+        ctx.font = '700 13px "Zen Maru Gothic", sans-serif';
+        const prompt = letter.sealHolding
+          ? inPerfect
+            ? '✨ いま離して！ PERFECT!'
+            : 'ぐ〜っと長押し中…'
+          : '赤い封蝋を長押し → 金の帯で離す';
+        ctx.fillText(prompt, 0, hh - 22);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private roundRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number
+  ): void {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
   }
 }

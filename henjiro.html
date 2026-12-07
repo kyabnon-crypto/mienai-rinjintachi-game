@@ -44,7 +44,7 @@
             赤いポストの扉をあける
           </button>
           <p class="title-hint">
-            起動時に自動で横画面表示 ・ タップ / ドラッグ / WASD で手紙回収＆執筆 ・ 🪶 / Space で羽ペンひとふり ・ 音声ON推奨
+            起動時に自動で横画面表示 ・ ①スワイプでシワ伸ばし → ②一筆なぞり → ③封蝋を長押し離し ・ 🪶 / Space でステップ即完了 ・ 音声ON推奨
           </p>
           <div id="loading-status" class="loading-status">3Dモデルと楽曲を準備しています…</div>
           <a href="./index.html" class="portal-back-link">← 見えない隣人たち 一覧へもどる</a>
@@ -78,7 +78,7 @@
                 <strong id="hud-seals">0</strong>
               </div>
             </div>
-            <div class="shield-pill" title="丸メガネのまもり（インク染み防御）">
+            <div class="shield-pill" title="丸メガネのまもり（シワ伸ばし速度UP）">
               <span class="shield-label">まもり</span>
               <span id="hud-shields" class="shield-marks">―</span>
             </div>
@@ -147,10 +147,10 @@
 
         <!-- Right-side Quill Flourish Action Button -->
         <div class="touch-actions" aria-label="羽ペンアクション">
-          <button id="ctrl-flourish" class="flourish-action-btn ready" type="button" aria-label="羽ペンひとふりでインク浄化＆一斉伸ばし">
+          <button id="ctrl-flourish" class="flourish-action-btn ready" type="button" aria-label="羽ペンひとふりで現在ステップを一発完了">
             <span class="flourish-icon">🪶</span>
             <span class="flourish-text">羽ペンひとふり</span>
-            <span class="flourish-sub">インク浄化＆執筆</span>
+            <span class="flourish-sub">ステップ即完了</span>
             <span class="flourish-cd-track"><span id="flourish-cd-fill" class="flourish-cd-fill"></span></span>
           </button>
         </div>
@@ -196,7 +196,7 @@
           <!-- Right: Now Playing & Hint -->
           <div class="quick-hint-panel">
             <div id="now-playing" class="now-playing">♪ ヘンジロウ — Dreamy Ver.</div>
-            <div class="hint-line">手紙を拾い4スポットで執筆 ・ 🪶 / Space でインク浄化＆一斉伸ばし</div>
+            <div class="hint-line">①シワ伸ばし → ②一筆なぞり → ③封蝋長押し ・ 🪶 / Space で即完了</div>
           </div>
         </footer>
 
@@ -268,7 +268,7 @@
                 <div class="result-metric"><span>届けた返事</span><strong id="res-replies">0通</strong></div>
                 <div class="result-metric"><span>オーダー達成</span><strong id="res-orders">0件</strong></div>
                 <div class="result-metric"><span>MAX COMBO</span><strong id="res-max-combo">0</strong></div>
-                <div class="result-metric"><span>インク浄化</span><strong id="res-cleared">0個</strong></div>
+                <div class="result-metric"><span>PERFECT封蝋</span><strong id="res-cleared">0個</strong></div>
               </div>
 
               <div class="result-rewards">

@@ -1,67 +1,22 @@
-import * as THREE from 'three';
 import { YumeatsumeAudioEngine } from './audioEngine';
 import {
   DREAM_PEDESTALS,
   DREAM_RETURN_ORDERS,
-  DREAM_TOKEN_LIST,
   DREAM_TOKEN_MAP,
-  PLAY_AREA_HALF_X,
-  PLAY_AREA_MAX_Z,
-  PLAY_AREA_MIN_Z,
-  YUMEATSUME_TRACKS,
 } from './config';
-import { create3DDreamStarGeometry, DreamGreenhouseScene } from './dreamGreenhouseScene';
+import { DreamGreenhouseScene } from './dreamGreenhouseScene';
 import { YumeatsumeStateManager } from './state';
-import { DreamLightTokenId, DreamReturnOrderDef, YumeatsumeRunStats } from './types';
+import {
+  DreamLightTokenId,
+  DreamReturnOrderDef,
+  YumeatsumeRunStats,
+} from './types';
 import { YumeatsumeActor } from './yumeatsumeActor';
 
-interface ActiveDreamToken {
-  id: number;
-  tokenId: DreamLightTokenId;
-  group: THREE.Group;
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vz: number;
-  age: number;
-  maxAge: number;
-  phase: number;
-  collected: boolean;
-}
-
-interface ActiveSighMist {
-  id: number;
-  group: THREE.Group;
-  x: number;
-  z: number;
-  vx: number;
-  vz: number;
-  age: number;
-  maxAge: number;
-  phase: number;
-  radius: number;
-}
-
-interface PedestalState {
-  id: number;
-  progress: number; // 0..100 (100 = dream jar lid opens & dream returns to owner!)
-  cooldown: number;
-  awakening: boolean;
-  lastStepIndex: number;
-}
-
-interface FxParticle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  size: number;
-  color: string;
-  alpha: number;
-  life: number;
-  maxLife: number;
-  kind: 'spark' | 'ring' | 'star';
+export interface StageQuotaItem {
+  kind: BasicDreamKind;
+  target: number;
+  current: number;
 }
 
 export interface DreamVaultSystemCallbacks {
@@ -73,7 +28,67 @@ export interface DreamVaultSystemCallbacks {
   onFeverChange: (active: boolean, pct: number, remainingSec: number) => void;
   onShieldChange: (shields: number) => void;
   onLidCooldownChange: (pct: number, ready: boolean, opening: boolean) => void;
+  onStageProgress: (stageNum: number, movesLeft: number, quotaRatio: number, feverMovesLeft: number) => void;
+  onStageComplete: (stageNum: number, cleared: boolean, movesLeft: number) => void;
 }
+
+type BasicDreamKind = 'cakeDream' | 'astroDream' | 'painterDream' | 'musicDream';
+type TileKind = BasicDreamKind | 'cottonDream';
+
+const BASIC_KINDS: BasicDreamKind[] = ['cakeDream', 'astroDream', 'painterDream', 'musicDream'];
+
+const KIND_TO_PEDESTAL: Record<BasicDreamKind, number> = {
+  musicDream: 0,
+  cakeDream: 1,
+  astroDream: 2,
+  painterDream: 3,
+};
+
+interface JarTile {
+  id: number;
+  kind: TileKind;
+  row: number;
+  col: number;
+  x: number; // animated visual col
+  y: number; // animated visual row
+  scale: number;
+  popOut: number; // 0..1 when matching
+  matching: boolean;
+  wobble: number;
+}
+
+interface SwapAnim {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+  t: number;
+  reverting: boolean;
+}
+
+interface CorkParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+  size: number;
+  life: number;
+  maxLife: number;
+  isCork: boolean;
+}
+
+interface FxRing {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  color: string;
+  alpha: number;
+}
+
+const GRID_ROWS = 6;
+const GRID_COLS = 6;
 
 export class DreamVaultSystem {
   private vaultScene: DreamGreenhouseScene;
@@ -84,56 +99,43 @@ export class DreamVaultSystem {
   private fxCtx: CanvasRenderingContext2D;
   private callbacks: DreamVaultSystemCallbacks;
 
-  private fxW = 1280;
-  private fxH = 720;
+  private fxWidth = 960;
+  private fxHeight = 540;
 
-  // Steering & movement
-  private keys = { up: false, down: false, left: false, right: false };
-  private pointerTarget: { x: number; z: number; pedestalId: number | null } | null = null;
-  private posX = 0;
-  private posZ = 0.72;
-  private velX = 0;
-  private velZ = 0;
+  // Puzzle grid
+  private grid: (JarTile | null)[][] = [];
+  private nextTileId = 1;
+  private selectedCell: { r: number; c: number } | null = null;
+  private dragStartCell: { r: number; c: number; x: number; y: number } | null = null;
+  private swapAnim: SwapAnim | null = null;
+  private phase: 'idle' | 'swapping' | 'popping' | 'falling' | 'stage_end' = 'idle';
+  private phaseTimer = 0;
 
-  // Entities
-  private nextEntityId = 1;
-  private tokens: ActiveDreamToken[] = [];
-  private mists: ActiveSighMist[] = [];
-  private pedestals: PedestalState[] = [];
-  private fxParticles: FxParticle[] = [];
+  // Stage & Quota
+  public stageNum = 1;
+  public movesLeft = 18;
+  private cottonGraceUsed = false;
+  private quotas: StageQuotaItem[] = [];
 
-  // Shared 3D geometries for spilled dream lights & "もう無理だよ" sigh mist hazards
-  private cottonStarGeo = create3DDreamStarGeometry(0.23);
-  private musicStarGeo = create3DDreamStarGeometry(0.18);
-  private cakeOrbGeo = new THREE.SphereGeometry(0.16, 14, 12);
-  private astroGemGeo = new THREE.OctahedronGeometry(0.17, 0);
-  private painterDropGeo = new THREE.DodecahedronGeometry(0.16, 0);
-  private mistPuffGeo = new THREE.SphereGeometry(0.22, 12, 10);
-  private mistRingGeo = new THREE.TorusGeometry(0.32, 0.045, 8, 24);
-
-  // Beat cursors & timers
-  private nextTokenBeat = 0;
-  private nextMistBeat = 0;
-  private passiveAccum = 0;
-  private lidCooldown = 0;
-  private lidActiveTimer = 0;
-  private invulnTimer = 0;
-
-  // Order & combo & fever
-  private orderIndex = 0;
-  private currentOrder: DreamReturnOrderDef = DREAM_RETURN_ORDERS[0];
-  private orderFilled: boolean[] = [false, false, false];
-
+  // Chain / Combo / Fever / Lid skill
   public combo = 0;
+  private chainCount = 0;
+  public feverGauge = 0;
   public isFever = false;
-  public feverCharge = 0;
-  private feverRemaining = 0;
+  public feverMovesLeft = 0;
+  public isLidOpening = false;
+  private lidOpenAnimTimer = 0;
+  private lidCharge = 0;
   public shieldsRemaining = 0;
 
-  public sessionStats: YumeatsumeRunStats = this.createEmptyStats();
+  // Active Order display synced to stage quota
+  private activeOrder: DreamReturnOrderDef = DREAM_RETURN_ORDERS[0];
 
-  private tmpVec = new THREE.Vector3();
-  private tmpJarVec = new THREE.Vector3();
+  // Particles
+  private particles: CorkParticle[] = [];
+  private rings: FxRing[] = [];
+
+  public sessionStats: YumeatsumeRunStats = this.createEmptyStats();
 
   constructor(
     vaultScene: DreamGreenhouseScene,
@@ -151,12 +153,8 @@ export class DreamVaultSystem {
     this.fxCtx = fxCanvas.getContext('2d')!;
     this.callbacks = callbacks;
 
-    this.initPedestals();
-    this.pickOrder(0);
-  }
-
-  public get isLidOpening(): boolean {
-    return this.lidActiveTimer > 0;
+    // Position Yumeatsume nicely on the left side of the greenhouse beside the puzzle shelf
+    this.actor.setMotion(-2.6, 0.85, 0, 0, 1, { x: 0.4, z: 0.2 });
   }
 
   private createEmptyStats(): YumeatsumeRunStats {
@@ -174,940 +172,1175 @@ export class DreamVaultSystem {
     };
   }
 
-  private initPedestals(): void {
-    this.pedestals = DREAM_PEDESTALS.map((p, idx) => ({
-      id: p.id,
-      progress: 44 + idx * 9,
-      cooldown: 0,
-      awakening: false,
-      lastStepIndex: Math.floor((44 + idx * 9) / 25),
-    }));
-  }
-
   public resizeFx(width: number, height: number): void {
-    this.fxW = Math.max(1, Math.round(width));
-    this.fxH = Math.max(1, Math.round(height));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.fxCanvas.width = Math.round(this.fxW * dpr);
-    this.fxCanvas.height = Math.round(this.fxH * dpr);
+    this.fxWidth = Math.max(1, width);
+    this.fxHeight = Math.max(1, height);
+    this.fxCanvas.width = Math.round(this.fxWidth * dpr);
+    this.fxCanvas.height = Math.round(this.fxHeight * dpr);
     this.fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  public clearKeys(): void {
-    this.keys.up = false;
-    this.keys.down = false;
-    this.keys.left = false;
-    this.keys.right = false;
-    this.pointerTarget = null;
-  }
-
-  public setKey(dir: 'up' | 'down' | 'left' | 'right', down: boolean): void {
-    this.keys[dir] = down;
-    if (down) this.pointerTarget = null;
-  }
-
-  public setPointerTarget(virtualX: number, virtualY: number): void {
-    const world = this.vaultScene.screenToFloor(virtualX, virtualY, this.fxW, this.fxH);
-    if (!world) return;
-    const tx = Math.max(-PLAY_AREA_HALF_X, Math.min(PLAY_AREA_HALF_X, world.x));
-    const tz = Math.max(PLAY_AREA_MIN_Z, Math.min(PLAY_AREA_MAX_Z, world.z));
-
-    let pedestalId: number | null = null;
-    for (const p of DREAM_PEDESTALS) {
-      if (Math.hypot(tx - p.x, tz - p.z) < 1.28) {
-        pedestalId = p.id;
-        break;
-      }
+  public resetSession(spawnInitial = true, nextStage = false): void {
+    if (nextStage) {
+      this.stageNum += 1;
+    } else if (!spawnInitial) {
+      this.stageNum = 1;
     }
-    this.pointerTarget = { x: tx, z: tz, pedestalId };
-  }
 
-  public resetBeatCursors(beatFloat: number): void {
-    this.nextTokenBeat = beatFloat + 0.5;
-    this.nextMistBeat = beatFloat + 4.2;
-  }
-
-  public resetSession(spawnStarterTokens: boolean): void {
-    for (const tk of this.tokens) this.vaultScene.worldGroup.remove(tk.group);
-    for (const ms of this.mists) this.vaultScene.worldGroup.remove(ms.group);
-    this.tokens = [];
-    this.mists = [];
-    this.fxParticles = [];
-
-    this.posX = 0;
-    this.posZ = 0.72;
-    this.velX = 0;
-    this.velZ = 0;
-    this.pointerTarget = null;
-    this.actor.setMotion(this.posX, this.posZ, 0, 0, 1);
+    this.particles = [];
+    this.rings = [];
+    this.selectedCell = null;
+    this.dragStartCell = null;
+    this.swapAnim = null;
+    this.phase = 'idle';
+    this.phaseTimer = 0;
 
     this.combo = 0;
+    this.chainCount = 0;
+    this.feverGauge = 0;
     this.isFever = false;
-    this.feverCharge = 0;
-    this.feverRemaining = 0;
-    this.lidCooldown = 0;
-    this.lidActiveTimer = 0;
-    this.invulnTimer = 0;
+    this.feverMovesLeft = 0;
+    this.isLidOpening = false;
+    this.lidOpenAnimTimer = 0;
+    this.lidCharge = 0;
+    this.cottonGraceUsed = false;
     this.shieldsRemaining = this.gsm.getShieldCount();
     this.sessionStats = this.createEmptyStats();
 
-    this.initPedestals();
-    this.pickOrder(Math.floor(Math.random() * DREAM_RETURN_ORDERS.length));
+    this.actor.setMotion(-2.6, 0.85, 0, 0, 1, { x: 0.4, z: 0.2 });
+    this.actor.setAwakeningDream(false);
 
-    if (spawnStarterTokens) {
-      for (let i = 0; i < 4; i++) {
-        this.spawnDreamToken(false);
-      }
+    // Setup stage moves & quotas
+    const extraMoves = this.gsm.state.upgrades.cottonCandyNook;
+    this.movesLeft = Math.min(26, 16 + Math.floor((this.stageNum - 1) / 2) + extraMoves);
+    this.setupStageQuota();
+
+    if (spawnInitial) {
+      this.buildInitialBoard();
+    } else {
+      this.grid = [];
     }
 
     this.callbacks.onComboChange(0, 1);
     this.callbacks.onFeverChange(false, 0, 0);
     this.callbacks.onShieldChange(this.shieldsRemaining);
-    this.callbacks.onLidCooldownChange(1, true, false);
+    this.callbacks.onLidCooldownChange(0, false, false);
+    this.emitStageProgress();
     this.callbacks.onStateDirty();
   }
 
-  private pickOrder(index: number): void {
-    this.orderIndex = index % DREAM_RETURN_ORDERS.length;
-    this.currentOrder = DREAM_RETURN_ORDERS[this.orderIndex];
-    this.orderFilled = this.currentOrder.items.map(() => false);
-    this.callbacks.onOrderChange(this.currentOrder, [...this.orderFilled]);
+  public resetBeatCursors(_beatFloat: number): void {
+    // Puzzle mode is move-based
   }
 
-  private getComboMult(): number {
-    return 1 + Math.min(2.0, this.combo * 0.045);
+  public clearKeys(): void {
+    this.dragStartCell = null;
   }
 
-  private chooseTokenType(forceRare = false): DreamLightTokenId {
-    if (forceRare) return 'cottonDream';
-    const deskBonus = this.gsm.state.upgrades.receiptDesk * 3.5;
-    const weights = DREAM_TOKEN_LIST.map((t) =>
-      t.id === 'cottonDream' ? t.weight + deskBonus : t.weight
+  public setKey(_dir: 'up' | 'down' | 'left' | 'right', _down: boolean): void {
+    // Puzzle mode uses pointer swap/tap
+  }
+
+  public setPointerTarget(_vx: number, _vy: number): void {
+    // Legacy shim
+  }
+
+  private setupStageQuota(): void {
+    const order = DREAM_RETURN_ORDERS[(this.stageNum - 1) % DREAM_RETURN_ORDERS.length];
+    this.activeOrder = order;
+
+    const baseTarget = 5 + Math.min(10, (this.stageNum - 1) * 2);
+    const kindCount = this.stageNum >= 3 ? 3 : 2;
+    const picked: BasicDreamKind[] = [];
+    for (let i = 0; i < kindCount; i++) {
+      const k = BASIC_KINDS[(this.stageNum - 1 + i) % BASIC_KINDS.length];
+      picked.push(k);
+    }
+
+    this.quotas = picked.map((kind, idx) => ({
+      kind,
+      target: baseTarget + (idx === 0 ? 1 : 0),
+      current: 0,
+    }));
+
+    this.syncOrderCard();
+  }
+
+  private syncOrderCard(): void {
+    const items: DreamLightTokenId[] = this.quotas.map((q) => q.kind);
+    const filled = this.quotas.map((q) => q.current >= q.target);
+    const summaryText = this.quotas
+      .map((q) => `${DREAM_TOKEN_MAP[q.kind].icon}${q.current}/${q.target}`)
+      .join('  ');
+
+    this.callbacks.onOrderChange(
+      {
+        ...this.activeOrder,
+        name: `Stage ${this.stageNum} ノルマ：${summaryText}`,
+        items,
+      },
+      filled
     );
-    const total = weights.reduce((a, b) => a + b, 0);
-    let r = Math.random() * total;
-    for (let i = 0; i < DREAM_TOKEN_LIST.length; i++) {
-      r -= weights[i];
-      if (r <= 0) return DREAM_TOKEN_LIST[i].id;
-    }
-    return 'cakeDream';
   }
 
-  private spawnDreamToken(forceRare = false, spawnPos?: { x: number; z: number }): void {
-    const track = YUMEATSUME_TRACKS[this.gsm.state.selectedTrack];
-    if (!forceRare && this.tokens.length >= track.maxActiveTokens) return;
-
-    const tokenId = this.chooseTokenType(forceRare);
-    const def = DREAM_TOKEN_MAP[tokenId];
-
-    let x = spawnPos ? spawnPos.x : (Math.random() * 2 - 1) * (PLAY_AREA_HALF_X - 0.55);
-    let z = spawnPos
-      ? spawnPos.z
-      : PLAY_AREA_MIN_Z + 0.45 + Math.random() * (PLAY_AREA_MAX_Z - PLAY_AREA_MIN_Z - 0.9);
-
-    // Keep clear of central medallion pedestal at (0, -0.35)
-    if (!spawnPos && Math.hypot(x, z + 0.35) < 1.25) {
-      x += x >= 0 ? 1.35 : -1.35;
-      x = Math.max(-PLAY_AREA_HALF_X + 0.4, Math.min(PLAY_AREA_HALF_X - 0.4, x));
+  private getQuotaRatio(): number {
+    let cur = 0;
+    let tot = 0;
+    for (const q of this.quotas) {
+      cur += Math.min(q.target, q.current);
+      tot += q.target;
     }
+    return tot > 0 ? cur / tot : 0;
+  }
 
-    const group = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({
-      color: def.colorHex,
-      emissive: def.emissiveHex,
-      emissiveIntensity: tokenId === 'cottonDream' ? 1.45 : 1.0,
-      roughness: 0.28,
-      metalness: tokenId === 'astroDream' ? 0.4 : 0.18,
-    });
-
-    const geo =
-      tokenId === 'cottonDream'
-        ? this.cottonStarGeo
-        : tokenId === 'musicDream'
-          ? this.musicStarGeo
-          : tokenId === 'cakeDream'
-            ? this.cakeOrbGeo
-            : tokenId === 'astroDream'
-              ? this.astroGemGeo
-              : this.painterDropGeo;
-
-    const core = new THREE.Mesh(geo, mat);
-    core.castShadow = true;
-    group.add(core);
-
-    const halo = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.vaultScene.glowTex,
-        color: def.colorHex,
-        transparent: true,
-        opacity: tokenId === 'cottonDream' ? 0.92 : 0.68,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
+  private emitStageProgress(): void {
+    this.callbacks.onStageProgress(
+      this.stageNum,
+      this.movesLeft,
+      this.getQuotaRatio(),
+      this.feverMovesLeft
     );
-    const haloScale = tokenId === 'cottonDream' ? 1.18 : 0.88;
-    halo.scale.set(haloScale, haloScale, 1);
-    group.add(halo);
-
-    group.position.set(x, 0.56, z);
-    this.vaultScene.worldGroup.add(group);
-
-    this.tokens.push({
-      id: this.nextEntityId++,
-      tokenId,
-      group,
-      x,
-      y: 0.56,
-      z,
-      vx: (Math.random() - 0.5) * 0.26,
-      vz: (Math.random() - 0.5) * 0.26,
-      age: 0,
-      maxAge: tokenId === 'cottonDream' ? 13.5 : 15.5,
-      phase: Math.random() * Math.PI * 2,
-      collected: false,
-    });
   }
 
-  private spawnSighMist(): void {
-    if (this.isFever || this.mists.length >= 4) return;
-    const edge = Math.floor(Math.random() * 4);
-    let x = 0;
-    let z = 0;
-    let vx = 0;
-    let vz = 0;
-    const speed = 0.92 + Math.random() * 0.55;
-
-    if (edge === 0) {
-      x = -PLAY_AREA_HALF_X - 0.3;
-      z = PLAY_AREA_MIN_Z + Math.random() * (PLAY_AREA_MAX_Z - PLAY_AREA_MIN_Z);
-      vx = speed;
-      vz = (Math.random() - 0.5) * 0.4;
-    } else if (edge === 1) {
-      x = PLAY_AREA_HALF_X + 0.3;
-      z = PLAY_AREA_MIN_Z + Math.random() * (PLAY_AREA_MAX_Z - PLAY_AREA_MIN_Z);
-      vx = -speed;
-      vz = (Math.random() - 0.5) * 0.4;
-    } else if (edge === 2) {
-      x = (Math.random() * 2 - 1) * PLAY_AREA_HALF_X;
-      z = PLAY_AREA_MIN_Z - 0.3;
-      vx = (Math.random() - 0.5) * 0.45;
-      vz = speed;
-    } else {
-      x = (Math.random() * 2 - 1) * PLAY_AREA_HALF_X;
-      z = PLAY_AREA_MAX_Z + 0.3;
-      vx = (Math.random() - 0.5) * 0.45;
-      vz = -speed;
-    }
-
-    const group = new THREE.Group();
-    const mistMat = new THREE.MeshStandardMaterial({
-      color: 0x384658,
-      emissive: 0x1d2d40,
-      emissiveIntensity: 0.72,
-      roughness: 0.9,
-      transparent: true,
-      opacity: 0.86,
-    });
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x86a8c8,
-      transparent: true,
-      opacity: 0.65,
-      blending: THREE.AdditiveBlending,
-    });
-
-    // Cluster of 3 gloomy sigh clouds representing "「もう無理だよ」のため息の霧"
-    const puffA = new THREE.Mesh(this.mistPuffGeo, mistMat);
-    const puffB = new THREE.Mesh(this.mistPuffGeo, mistMat);
-    puffB.scale.setScalar(0.75);
-    puffB.position.set(0.18, 0.06, -0.06);
-    const puffC = new THREE.Mesh(this.mistPuffGeo, mistMat);
-    puffC.scale.setScalar(0.72);
-    puffC.position.set(-0.17, 0.04, 0.08);
-
-    const warnRing = new THREE.Mesh(this.mistRingGeo, ringMat);
-    warnRing.rotation.x = Math.PI / 2;
-    warnRing.position.y = -0.26;
-    group.add(puffA, puffB, puffC, warnRing);
-
-    group.position.set(x, 0.55, z);
-    this.vaultScene.worldGroup.add(group);
-
-    this.mists.push({
-      id: this.nextEntityId++,
-      group,
-      x,
-      z,
-      vx,
-      vz,
-      age: 0,
-      maxAge: 12.5,
-      phase: Math.random() * Math.PI * 2,
-      radius: 0.62,
-    });
+  private getBoardLayout(): {
+    left: number;
+    top: number;
+    size: number;
+    cell: number;
+    cx: number;
+    cy: number;
+  } {
+    const maxH = this.fxHeight - 152;
+    const maxW = this.fxWidth - 260;
+    const size = Math.max(216, Math.min(354, Math.min(maxH, maxW)));
+    const cell = size / GRID_COLS;
+    const cx = this.fxWidth * 0.52;
+    const cy = this.fxHeight * 0.515;
+    return {
+      left: cx - size / 2,
+      top: cy - size / 2,
+      size,
+      cell,
+      cx,
+      cy,
+    };
   }
 
-  /** Special Action: "おかえり" LID OPEN — pop open the dream glass jar! */
-  public triggerLidOpen(): boolean {
-    if (this.lidCooldown > 0) return false;
+  private randomBasicKind(): BasicDreamKind {
+    return BASIC_KINDS[Math.floor(Math.random() * BASIC_KINDS.length)];
+  }
 
-    const maxRadius = this.gsm.getLidOpenRadius();
-    this.lidCooldown = this.gsm.getLidOpenCooldownSec();
-    this.lidActiveTimer = this.gsm.getLidOpenDurationSec();
+  private createTile(row: number, col: number, kind: TileKind, spawnRowOffset = 0): JarTile {
+    return {
+      id: this.nextTileId++,
+      kind,
+      row,
+      col,
+      x: col,
+      y: row - spawnRowOffset,
+      scale: 1,
+      popOut: 0,
+      matching: false,
+      wobble: Math.random() * Math.PI * 2,
+    };
+  }
 
-    this.actor.triggerLidOpenWave(maxRadius);
-    this.vaultScene.triggerLidOpenFlash();
-    this.vaultScene.triggerShake(0.13, 0.22);
-    this.audio.playLidOpenWaveSE();
-
-    this.tmpVec.set(this.posX, 0.85, this.posZ);
-    const sc = this.vaultScene.projectToScreen(this.tmpVec, this.fxW, this.fxH);
-    this.spawnFxBurst(sc.x, sc.y, '#ffe296', 22, true);
-    this.callbacks.onFloatingText('✨ 「おかえり！」', sc.x, sc.y - 34, '#ffe296', '全保管瓶＋36%');
-
-    // Dispel sigh mist within radius and convert into bonus dream drops!
-    let cleared = 0;
-    for (let i = this.mists.length - 1; i >= 0; i--) {
-      const ms = this.mists[i];
-      if (Math.hypot(ms.x - this.posX, ms.z - this.posZ) <= maxRadius) {
-        this.tmpVec.set(ms.x, 0.6, ms.z);
-        const cp = this.vaultScene.projectToScreen(this.tmpVec, this.fxW, this.fxH);
-        this.spawnFxBurst(cp.x, cp.y, '#ffc6da', 12, false);
-        this.vaultScene.worldGroup.remove(ms.group);
-        this.mists.splice(i, 1);
-        cleared++;
-        this.sessionStats.mistsCleared++;
-        this.addDrops(28, cp.x, cp.y, '☁ ため息晴れ +28');
-        this.addFeverCharge(5.5);
+  private buildInitialBoard(): void {
+    this.grid = Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null));
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        let kind = this.randomBasicKind();
+        let guard = 0;
+        while (
+          guard < 12 &&
+          ((c >= 2 &&
+            this.grid[r][c - 1]?.kind === kind &&
+            this.grid[r][c - 2]?.kind === kind) ||
+            (r >= 2 &&
+              this.grid[r - 1][c]?.kind === kind &&
+              this.grid[r - 2][c]?.kind === kind))
+        ) {
+          kind = this.randomBasicKind();
+          guard++;
+        }
+        this.grid[r][c] = this.createTile(r, c, kind, 1.4 + (GRID_ROWS - r) * 0.2);
       }
     }
-
-    // Draw spilled dream lights within radius straight into Yumeatsume's satchel
-    for (const tk of this.tokens) {
-      if (tk.collected) continue;
-      if (Math.hypot(tk.x - this.posX, tk.z - this.posZ) <= maxRadius) {
-        this.collectToken(tk);
-      }
+    if (!this.hasAnyValidMove()) {
+      this.shuffleBoard(false);
     }
-
-    // Warm all 4 dream pedestal jars by +36% and launch an ascending dream light!
-    for (const pd of this.pedestals) {
-      if (pd.cooldown > 0) continue;
-      pd.progress = Math.min(100, pd.progress + 36);
-      this.vaultScene.pulsePedestal(pd.id);
-      if (pd.progress >= 100) {
-        this.completeDreamPedestal(pd);
-      }
-    }
-    this.vaultScene.launchDreamReturnArc(this.posX, 1.25, this.posZ, 0xffc6da);
-
-    if (cleared > 0) {
-      this.callbacks.onFloatingText(
-        `✨ ${cleared}つのため息を晴らした！`,
-        sc.x,
-        sc.y - 68,
-        '#ffc8dc'
-      );
-    }
-
-    this.callbacks.onLidCooldownChange(0, false, true);
-    this.callbacks.onStateDirty();
-    return true;
+    this.phase = 'falling';
   }
 
-  /** Store & send full Leather Satchel ("鞄の夢を棚へしまう・送り出す") for Jars + big Drops! */
-  public storeDreamSatchel(): boolean {
-    const cap = this.gsm.getSatchelCapacity();
-    if (this.gsm.state.satchelFill < cap) return false;
-
-    this.gsm.state.satchelFill = 0;
-    const jarsGain = this.gsm.getJarsPerSatchelStore();
-    const dropsGain = Math.round(
-      115 *
-        this.gsm.getDropsMultiplier() *
-        YUMEATSUME_TRACKS[this.gsm.state.selectedTrack].valueMultiplier *
-        (this.isFever ? 2 : 1)
-    );
-
-    this.gsm.state.jars += jarsGain;
-    this.gsm.state.totalSatchelsStored += 1;
-    this.gsm.state.totalLidsOpened += 3;
-    this.gsm.state.drops += dropsGain;
-    this.gsm.state.totalDropsEarned += dropsGain;
-
-    this.sessionStats.satchelsStored += 1;
-    this.sessionStats.lidsOpened += 3;
-    this.sessionStats.jarsEarned += jarsGain;
-    this.sessionStats.dropsEarned += dropsGain;
-    this.sessionStats.score += Math.round(dropsGain * 1.45);
-    this.gsm.state.bestScore = Math.max(this.gsm.state.bestScore, this.sessionStats.score);
-
-    this.audio.playSatchelStoreSE();
-    this.actor.triggerCelebrate();
-    this.vaultScene.triggerShake(0.14, 0.25);
-
-    const arcCols = [0xffd890, 0xffb8d0, 0x9de8d4];
-    for (let i = 0; i < 3; i++) {
-      this.vaultScene.launchDreamReturnArc(
-        this.posX + (i - 1) * 0.35,
-        1.15 + i * 0.15,
-        this.posZ,
-        arcCols[i]
-      );
+  private screenToCell(vx: number, vy: number): { r: number; c: number } | null {
+    const layout = this.getBoardLayout();
+    const c = Math.floor((vx - layout.left) / layout.cell);
+    const r = Math.floor((vy - layout.top) / layout.cell);
+    if (r >= 0 && r < GRID_ROWS && c >= 0 && c < GRID_COLS) {
+      return { r, c };
     }
-    this.vaultScene.updateLedgerBoard(
-      24 + this.gsm.state.totalSatchelsStored * 12 + this.gsm.state.totalLidsOpened,
-      6 + this.gsm.state.totalDreamsReturned
-    );
-
-    this.tmpVec.set(this.posX, 1.1, this.posZ);
-    const sc = this.vaultScene.projectToScreen(this.tmpVec, this.fxW, this.fxH);
-    this.spawnFxBurst(sc.x, sc.y, '#ffe296', 26, true);
-    this.callbacks.onFloatingText(
-      `👜 鞄の夢を保管！ +${jarsGain} おかえりの瓶`,
-      sc.x,
-      sc.y - 42,
-      '#fff0b8',
-      `夢のしずく +${dropsGain.toLocaleString('ja-JP')}`
-    );
-
-    this.addFeverCharge(14);
-    this.callbacks.onStateDirty();
-    return true;
+    return null;
   }
 
-  /** Activate NO EXPIRATION ("賞味期限のない夜") fever mode */
-  public activateFever(): boolean {
-    if (this.isFever || this.feverCharge < 100) return false;
-    this.isFever = true;
-    this.feverCharge = 100;
-    this.feverRemaining = this.gsm.getFeverDurationSec();
-
-    this.audio.playFeverSE();
-    this.actor.triggerCelebrate();
-    this.vaultScene.triggerLidOpenFlash();
-    this.vaultScene.triggerShake(0.18, 0.35);
-
-    // Transform every active sigh mist hazard into a rare Cotton Candy Miracle Dream!
-    for (const ms of this.mists) {
-      this.vaultScene.worldGroup.remove(ms.group);
-      this.spawnDreamToken(true, { x: ms.x, z: ms.z });
-    }
-    this.mists = [];
-
-    // Launch radiant dream streams rising up through the glass conservatory roof
-    const cols = [0xffd890, 0xffb8d0, 0x9de8d4, 0xb8d4ff, 0xfff0c0];
-    for (let i = 0; i < 5; i++) {
-      this.vaultScene.launchDreamReturnArc((i - 2) * 1.4, 1.3, -0.5, cols[i]);
-    }
-
-    this.callbacks.onFeverChange(true, 100, this.feverRemaining);
-    return true;
-  }
-
-  private addFeverCharge(amount: number): void {
-    if (this.isFever) return;
-    this.feverCharge = Math.min(100, this.feverCharge + amount);
-    this.callbacks.onFeverChange(false, this.feverCharge, 0);
-  }
-
-  private addDrops(rawBase: number, sx?: number, sy?: number, customLabel?: string): number {
-    const track = YUMEATSUME_TRACKS[this.gsm.state.selectedTrack];
-    const earned = Math.max(
-      1,
-      Math.round(
-        rawBase *
-          this.gsm.getDropsMultiplier() *
-          track.valueMultiplier *
-          this.getComboMult() *
-          (this.isFever ? 2 : 1)
-      )
-    );
-    this.gsm.state.drops += earned;
-    this.gsm.state.totalDropsEarned += earned;
-    this.sessionStats.dropsEarned += earned;
-    this.sessionStats.score += earned;
-    this.gsm.state.bestScore = Math.max(this.gsm.state.bestScore, this.sessionStats.score);
-
-    if (typeof sx === 'number' && typeof sy === 'number') {
-      this.callbacks.onFloatingText(customLabel || `+${earned}`, sx, sy, '#ffe6a4');
-    }
-    return earned;
-  }
-
-  private collectToken(tk: ActiveDreamToken): void {
-    if (tk.collected) return;
-    tk.collected = true;
-    this.vaultScene.worldGroup.remove(tk.group);
-
-    const def = DREAM_TOKEN_MAP[tk.tokenId];
-    this.combo += 1;
-    this.sessionStats.lightsGathered += 1;
-    this.sessionStats.maxCombo = Math.max(this.sessionStats.maxCombo, this.combo);
-    this.gsm.state.bestCombo = Math.max(this.gsm.state.bestCombo, this.combo);
-
-    const isRare = tk.tokenId === 'cottonDream';
-    this.audio.playDreamCollectSE(this.combo, isRare);
-    this.actor.triggerPickupPop();
-
-    this.tmpVec.set(tk.x, 0.7, tk.z);
-    const sc = this.vaultScene.projectToScreen(this.tmpVec, this.fxW, this.fxH);
-    this.spawnFxBurst(sc.x, sc.y, def.cssColor, isRare ? 20 : 11, isRare);
-
-    const earned = this.addDrops(def.baseValue);
-    this.callbacks.onFloatingText(
-      `${def.icon} ${def.shortName}`,
-      sc.x,
-      sc.y - 16,
-      def.cssColor,
-      `+${earned} 夢のしずく`
-    );
-
-    // Fill Leather Satchel ("夢の瓶を入れる鞄")
-    const cap = this.gsm.getSatchelCapacity();
-    this.gsm.state.satchelFill = Math.min(cap, this.gsm.state.satchelFill + (isRare ? 3 : 1));
-    this.addFeverCharge(def.feverGain);
-
-    // Check Return Order slots
-    let matchedOrder = false;
-    for (let i = 0; i < this.currentOrder.items.length; i++) {
-      if (
-        !this.orderFilled[i] &&
-        (this.currentOrder.items[i] === tk.tokenId || isRare)
-      ) {
-        this.orderFilled[i] = true;
-        matchedOrder = true;
-        break;
-      }
-    }
-
-    if (matchedOrder) {
-      this.callbacks.onOrderChange(this.currentOrder, [...this.orderFilled]);
-      if (this.orderFilled.every(Boolean)) {
-        const order = this.currentOrder;
-        const bonusDrops = Math.round(order.bonusDrops * this.gsm.getDropsMultiplier());
-        const bonusJars =
-          order.bonusJars + Math.floor(this.gsm.state.upgrades.dreamSatchel / 3);
-
-        this.gsm.state.drops += bonusDrops;
-        this.gsm.state.totalDropsEarned += bonusDrops;
-        this.gsm.state.jars += bonusJars;
-        this.gsm.state.totalOrdersCompleted += 1;
-
-        this.sessionStats.ordersCompleted += 1;
-        this.sessionStats.dropsEarned += bonusDrops;
-        this.sessionStats.jarsEarned += bonusJars;
-        this.sessionStats.score += bonusDrops * 2;
-        this.gsm.state.bestScore = Math.max(this.gsm.state.bestScore, this.sessionStats.score);
-
-        this.audio.playOrderCompleteSE(false);
-        this.actor.triggerCelebrate();
-        this.vaultScene.launchDreamReturnArc(this.posX, 1.3, this.posZ, 0xffe296);
-        this.callbacks.onOrderCompleted(order.name, order.whisperMessage, bonusJars);
-        this.pickOrder(this.orderIndex + 1);
-      }
-    }
-
-    this.callbacks.onComboChange(this.combo, this.getComboMult());
-    this.callbacks.onStateDirty();
-  }
-
-  private completeDreamPedestal(pd: PedestalState): void {
-    const def = DREAM_PEDESTALS[pd.id];
-    pd.progress = 100;
-    pd.cooldown = 3.2;
-    pd.awakening = false;
-
-    this.combo += 2;
-    this.sessionStats.dreamsAwakened += 1;
-    this.sessionStats.lidsOpened += def.dreamsAwakened;
-    this.sessionStats.maxCombo = Math.max(this.sessionStats.maxCombo, this.combo);
-    this.gsm.state.bestCombo = Math.max(this.gsm.state.bestCombo, this.combo);
-    this.gsm.state.totalDreamsReturned += 1;
-    this.gsm.state.totalLidsOpened += def.dreamsAwakened;
-
-    const earned = this.addDrops(68);
-    const cap = this.gsm.getSatchelCapacity();
-    this.gsm.state.satchelFill = Math.min(cap, this.gsm.state.satchelFill + 2);
-    this.addFeverCharge(12);
-
-    this.audio.playDreamAwakenSE();
-    this.actor.triggerCelebrate();
-    this.vaultScene.pulsePedestal(pd.id);
-    this.vaultScene.launchDreamReturnArc(def.x, 1.05, def.z, def.accentHex);
-    this.vaultScene.updateLedgerBoard(
-      24 + this.gsm.state.totalSatchelsStored * 12 + this.gsm.state.totalLidsOpened,
-      6 + this.gsm.state.totalDreamsReturned
-    );
-
-    this.tmpVec.set(def.x, 1.2, def.z);
-    const sc = this.vaultScene.projectToScreen(this.tmpVec, this.fxW, this.fxH);
-    this.spawnFxBurst(sc.x, sc.y, def.cssColor, 24, true);
-    this.callbacks.onFloatingText(
-      `✨ ${def.tagLabel}`,
-      sc.x,
-      sc.y - 26,
-      def.cssColor,
-      `+${earned} 夢のしずく`
-    );
-    this.callbacks.onComboChange(this.combo, this.getComboMult());
-    this.callbacks.onStateDirty();
-  }
-
-  private handleMistCollision(ms: ActiveSighMist): void {
-    this.vaultScene.worldGroup.remove(ms.group);
-    this.invulnTimer = 1.15;
-
-    this.tmpVec.set(this.posX, 0.9, this.posZ);
-    const sc = this.vaultScene.projectToScreen(this.tmpVec, this.fxW, this.fxH);
-
-    if (this.shieldsRemaining > 0) {
-      this.shieldsRemaining -= 1;
-      this.audio.playMistHitSE(true);
-      this.spawnFxBurst(sc.x, sc.y, '#ffc2dc', 16, true);
-      this.callbacks.onFloatingText('🍭 綿菓子のやすらぎ！', sc.x, sc.y - 28, '#ffc8dc');
-      this.callbacks.onShieldChange(this.shieldsRemaining);
+  public onPointerDown(vx: number, vy: number): void {
+    if (this.phase !== 'idle') return;
+    const cell = this.screenToCell(vx, vy);
+    if (!cell) {
+      this.selectedCell = null;
       return;
     }
 
-    this.combo = 0;
-    this.audio.playMistHitSE(false);
-    this.actor.triggerHitFlash();
-    this.vaultScene.triggerShake(0.22, 0.32);
-    this.spawnFxBurst(sc.x, sc.y, '#8cb0d0', 14, false);
-    this.callbacks.onFloatingText('☁ ため息の霧にふれた…', sc.x, sc.y - 26, '#a4c2de');
-    this.callbacks.onComboChange(0, 1);
+    const tile = this.grid[cell.r][cell.c];
+    if (!tile) return;
+
+    this.dragStartCell = { r: cell.r, c: cell.c, x: vx, y: vy };
+
+    // If tapping a cottonDream special jar while nothing else is selected (or tapping it twice), trigger 3x3 pop!
+    if (tile.kind === 'cottonDream' && this.selectedCell && this.selectedCell.r === cell.r && this.selectedCell.c === cell.c) {
+      this.selectedCell = null;
+      this.dragStartCell = null;
+      this.triggerCottonSpecial(cell.r, cell.c, null);
+      return;
+    }
+
+    if (this.selectedCell) {
+      const dr = Math.abs(this.selectedCell.r - cell.r);
+      const dc = Math.abs(this.selectedCell.c - cell.c);
+      if (dr + dc === 1) {
+        const prev = this.selectedCell;
+        this.selectedCell = null;
+        this.dragStartCell = null;
+        this.startSwap(prev.r, prev.c, cell.r, cell.c);
+        return;
+      }
+      if (dr === 0 && dc === 0) {
+        if (tile.kind === 'cottonDream') {
+          this.selectedCell = null;
+          this.dragStartCell = null;
+          this.triggerCottonSpecial(cell.r, cell.c, null);
+        } else {
+          this.selectedCell = null;
+        }
+        return;
+      }
+    }
+
+    this.selectedCell = { r: cell.r, c: cell.c };
+    this.audio.playAwakenStepSE(0);
   }
 
-  private spawnFxBurst(
-    x: number,
-    y: number,
-    color: string,
-    count: number,
-    withRing: boolean
-  ): void {
-    if (withRing) {
-      this.fxParticles.push({
-        x,
-        y,
-        vx: 0,
-        vy: 0,
-        size: 16,
-        color,
-        alpha: 0.9,
-        life: 0,
-        maxLife: 0.45,
-        kind: 'ring',
-      });
+  public onPointerMove(vx: number, vy: number): void {
+    if (this.phase !== 'idle' || !this.dragStartCell) return;
+    const dx = vx - this.dragStartCell.x;
+    const dy = vy - this.dragStartCell.y;
+    const threshold = this.getBoardLayout().cell * 0.34;
+    if (Math.hypot(dx, dy) < threshold) return;
+
+    let tr = this.dragStartCell.r;
+    let tc = this.dragStartCell.c;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      tc += dx > 0 ? 1 : -1;
+    } else {
+      tr += dy > 0 ? 1 : -1;
     }
-    for (let i = 0; i < count; i++) {
-      const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
-      const spd = 45 + Math.random() * 145;
-      this.fxParticles.push({
-        x,
-        y,
-        vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd - 20,
-        size: 3 + Math.random() * 5,
-        color,
-        alpha: 1,
-        life: 0,
-        maxLife: 0.42 + Math.random() * 0.35,
-        kind: i % 3 === 0 ? 'star' : 'spark',
-      });
+
+    const sr = this.dragStartCell.r;
+    const sc = this.dragStartCell.c;
+    this.dragStartCell = null;
+    this.selectedCell = null;
+
+    if (tr >= 0 && tr < GRID_ROWS && tc >= 0 && tc < GRID_COLS) {
+      this.startSwap(sr, sc, tr, tc);
     }
   }
 
-  private drawStarShape2D(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
-    ctx.beginPath();
-    for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
-      const rad = i % 2 ? r * 0.45 : r;
-      const px = x + Math.cos(a) * rad;
-      const py = y + Math.sin(a) * rad;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fill();
+  public onPointerUp(): void {
+    this.dragStartCell = null;
   }
 
-  public update(elapsed: number, dt: number, beatFloat: number, active: boolean): void {
-    const track = YUMEATSUME_TRACKS[this.gsm.state.selectedTrack];
+  private startSwap(r1: number, c1: number, r2: number, c2: number): void {
+    const a = this.grid[r1][c1];
+    const b = this.grid[r2][c2];
+    if (!a || !b) return;
 
-    if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
-
-    // LID OPEN cooldown & active duration
-    if (this.lidActiveTimer > 0) {
-      this.lidActiveTimer = Math.max(0, this.lidActiveTimer - dt);
+    // Special case: swapping a cottonDream jar with any neighbor pops all jars of that color!
+    if (a.kind === 'cottonDream' || b.kind === 'cottonDream') {
+      const targetKind: BasicDreamKind | null =
+        a.kind === 'cottonDream'
+          ? b.kind === 'cottonDream'
+            ? null
+            : b.kind
+          : a.kind;
+      const cr = a.kind === 'cottonDream' ? r1 : r2;
+      const cc = a.kind === 'cottonDream' ? c1 : c2;
+      this.triggerCottonSpecial(cr, cc, targetKind);
+      return;
     }
-    if (this.lidCooldown > 0) {
-      const maxCd = this.gsm.getLidOpenCooldownSec();
-      this.lidCooldown = Math.max(0, this.lidCooldown - dt);
-      this.callbacks.onLidCooldownChange(
-        1 - this.lidCooldown / Math.max(0.1, maxCd),
-        this.lidCooldown <= 0,
-        this.lidActiveTimer > 0
-      );
+
+    this.swapAnim = { r1, c1, r2, c2, t: 0, reverting: false };
+    this.phase = 'swapping';
+    this.audio.playAwakenStepSE(1);
+  }
+
+  private triggerCottonSpecial(r: number, c: number, targetKind: BasicDreamKind | null): void {
+    this.consumeMove();
+    this.chainCount = 0;
+
+    const toClear = new Set<string>();
+    toClear.add(`${r},${c}`);
+
+    if (targetKind) {
+      for (let rr = 0; rr < GRID_ROWS; rr++) {
+        for (let cc = 0; cc < GRID_COLS; cc++) {
+          if (this.grid[rr][cc]?.kind === targetKind) {
+            toClear.add(`${rr},${cc}`);
+          }
+        }
+      }
+    } else {
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const rr = r + dr;
+          const cc = c + dc;
+          if (rr >= 0 && rr < GRID_ROWS && cc >= 0 && cc < GRID_COLS && this.grid[rr][cc]) {
+            toClear.add(`${rr},${cc}`);
+          }
+        }
+      }
     }
 
-    // Fever timer
+    const layout = this.getBoardLayout();
+    const px = layout.left + (c + 0.5) * layout.cell;
+    const py = layout.top + (r + 0.5) * layout.cell;
+    this.callbacks.onFloatingText('🍭 綿菓子のきせきオープン！', px, py - 14, '#fff2db', 'おかえり！');
+    this.audio.playLidOpenWaveSE();
+    this.markAndStartPop(toClear, null);
+  }
+
+  private consumeMove(): void {
     if (this.isFever) {
-      this.feverRemaining = Math.max(0, this.feverRemaining - dt);
-      const pct = (this.feverRemaining / Math.max(1, this.gsm.getFeverDurationSec())) * 100;
-      if (this.feverRemaining <= 0) {
+      this.feverMovesLeft = Math.max(0, this.feverMovesLeft - 1);
+      if (this.feverMovesLeft <= 0) {
         this.isFever = false;
-        this.feverCharge = 0;
+        this.feverGauge = 0;
         this.callbacks.onFeverChange(false, 0, 0);
       } else {
-        this.callbacks.onFeverChange(true, pct, this.feverRemaining);
+        this.callbacks.onFeverChange(true, (this.feverMovesLeft / 5) * 100, this.feverMovesLeft);
       }
-    }
-
-    // Passive dream drops from Cotton Candy Nook upgrade
-    if (active && this.gsm.state.upgrades.cottonCandyNook > 0) {
-      this.passiveAccum += dt * this.gsm.state.upgrades.cottonCandyNook * 4;
-      if (this.passiveAccum >= 1) {
-        const gain = Math.floor(this.passiveAccum);
-        this.passiveAccum -= gain;
-        this.gsm.state.drops += gain;
-        this.gsm.state.totalDropsEarned += gain;
-        this.sessionStats.dropsEarned += gain;
-        this.callbacks.onStateDirty();
-      }
-    }
-
-    // Beat-driven spawning
-    if (active) {
-      if (beatFloat >= this.nextTokenBeat) {
-        this.spawnDreamToken(this.isFever && Math.random() < 0.45);
-        this.nextTokenBeat = beatFloat + track.spawnEveryBeats * (this.isFever ? 0.68 : 1);
-      }
-      if (beatFloat >= this.nextMistBeat) {
-        if (!this.isFever && Math.random() < track.mistRate + 0.35) {
-          this.spawnSighMist();
-        }
-        this.nextMistBeat = beatFloat + 3.6;
-      }
-    }
-
-    // Player steering (WASD / Arrow keys or Pointer tap/drag)
-    let moveX = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
-    let moveZ = (this.keys.down ? 1 : 0) - (this.keys.up ? 1 : 0);
-
-    if (active && moveX === 0 && moveZ === 0 && this.pointerTarget) {
-      const dx = this.pointerTarget.x - this.posX;
-      const dz = this.pointerTarget.z - this.posZ;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 0.14) {
-        moveX = dx / dist;
-        moveZ = dz / dist;
-      } else {
-        this.pointerTarget = null;
-      }
-    }
-
-    const len = Math.hypot(moveX, moveZ);
-    const maxSpeed = this.isFever ? 5.65 : 4.65;
-    if (active && len > 0.01) {
-      this.velX = (moveX / len) * maxSpeed;
-      this.velZ = (moveZ / len) * maxSpeed;
     } else {
-      const damp = Math.exp(-10 * dt);
-      this.velX *= damp;
-      this.velZ *= damp;
+      this.movesLeft = Math.max(0, this.movesLeft - 1);
     }
+    this.emitStageProgress();
+  }
 
-    this.posX = Math.max(-PLAY_AREA_HALF_X, Math.min(PLAY_AREA_HALF_X, this.posX + this.velX * dt));
-    this.posZ = Math.max(PLAY_AREA_MIN_Z, Math.min(PLAY_AREA_MAX_Z, this.posZ + this.velZ * dt));
+  private findMatchGroups(): { cells: Set<string>; spawnSpecialAt: { r: number; c: number } | null } {
+    const matched = new Set<string>();
+    let spawnSpecialAt: { r: number; c: number } | null = null;
 
-    // Gently slide around the central medallion pedestal at (0, -0.35)
-    const pbDx = this.posX;
-    const pbDz = this.posZ + 0.35;
-    const pbDist = Math.hypot(pbDx, pbDz);
-    const minPbDist = 1.15;
-    if (pbDist < minPbDist && pbDist > 0.001) {
-      this.posX = (pbDx / pbDist) * minPbDist;
-      this.posZ = -0.35 + (pbDz / pbDist) * minPbDist;
-    }
-
-    // Update spilled dream tokens (bob, magnetize & scoop into jar)
-    const reach = this.gsm.getReachRadius();
-    const magnetRange = this.isFever ? 12.0 : reach * 1.45;
-    for (let i = this.tokens.length - 1; i >= 0; i--) {
-      const tk = this.tokens[i];
-      if (tk.collected) {
-        this.tokens.splice(i, 1);
-        continue;
-      }
-      tk.age += dt;
-      if (tk.age >= tk.maxAge) {
-        this.vaultScene.worldGroup.remove(tk.group);
-        this.tokens.splice(i, 1);
-        continue;
-      }
-
-      const dx = this.posX - tk.x;
-      const dz = this.posZ - tk.z;
-      const dist = Math.hypot(dx, dz);
-
-      if (active && dist < magnetRange && dist > 0.01) {
-        const pull = (this.isFever ? 8.2 : 4.2) * (1 - dist / (magnetRange + 0.6));
-        tk.x += (dx / dist) * pull * dt;
-        tk.z += (dz / dist) * pull * dt;
-      } else {
-        tk.x += tk.vx * dt;
-        tk.z += tk.vz * dt;
-        if (Math.abs(tk.x) > PLAY_AREA_HALF_X - 0.3) tk.vx *= -1;
-        if (tk.z < PLAY_AREA_MIN_Z + 0.3 || tk.z > PLAY_AREA_MAX_Z - 0.3) tk.vz *= -1;
-      }
-
-      tk.y = 0.58 + Math.sin(elapsed * 3.1 + tk.phase) * 0.14;
-      tk.group.position.set(tk.x, tk.y, tk.z);
-      tk.group.rotation.y = elapsed * 1.85 + tk.phase;
-
-      if (active && dist < Math.max(0.85, reach * 0.68)) {
-        this.collectToken(tk);
-        this.tokens.splice(i, 1);
+    // Horizontal runs
+    for (let r = 0; r < GRID_ROWS; r++) {
+      let runStart = 0;
+      while (runStart < GRID_COLS) {
+        const t = this.grid[r][runStart];
+        if (!t || t.kind === 'cottonDream') {
+          runStart++;
+          continue;
+        }
+        let end = runStart + 1;
+        while (end < GRID_COLS && this.grid[r][end]?.kind === t.kind) end++;
+        const len = end - runStart;
+        if (len >= 3) {
+          for (let c = runStart; c < end; c++) matched.add(`${r},${c}`);
+          if (len >= 4 && !spawnSpecialAt) {
+            spawnSpecialAt = { r, c: Math.floor((runStart + end) / 2) };
+          }
+        }
+        runStart = end;
       }
     }
 
-    // Update sigh mist hazards
-    const mistSlow = this.isLidOpening ? 0.25 : 1.0;
-    for (let i = this.mists.length - 1; i >= 0; i--) {
-      const ms = this.mists[i];
-      ms.age += dt * mistSlow;
-      if (ms.age >= ms.maxAge) {
-        this.vaultScene.worldGroup.remove(ms.group);
-        this.mists.splice(i, 1);
-        continue;
+    // Vertical runs
+    for (let c = 0; c < GRID_COLS; c++) {
+      let runStart = 0;
+      while (runStart < GRID_ROWS) {
+        const t = this.grid[runStart][c];
+        if (!t || t.kind === 'cottonDream') {
+          runStart++;
+          continue;
+        }
+        let end = runStart + 1;
+        while (end < GRID_ROWS && this.grid[end][c]?.kind === t.kind) end++;
+        const len = end - runStart;
+        if (len >= 3) {
+          for (let r = runStart; r < end; r++) matched.add(`${r},${c}`);
+          if (len >= 4 && !spawnSpecialAt) {
+            spawnSpecialAt = { r: Math.floor((runStart + end) / 2), c };
+          }
+        }
+        runStart = end;
       }
-      ms.x += ms.vx * dt * mistSlow;
-      ms.z += ms.vz * dt * mistSlow;
-      ms.group.position.set(ms.x, 0.56 + Math.sin(elapsed * 2.5 + ms.phase) * 0.08, ms.z);
-      ms.group.rotation.y = elapsed * 1.6 + ms.phase;
+    }
 
-      if (active && this.invulnTimer <= 0 && !this.isFever) {
-        if (Math.hypot(ms.x - this.posX, ms.z - this.posZ) < ms.radius + 0.34) {
-          this.mists.splice(i, 1);
-          this.handleMistCollision(ms);
+    return { cells: matched, spawnSpecialAt };
+  }
+
+  private markAndStartPop(
+    cells: Set<string>,
+    spawnSpecialAt: { r: number; c: number } | null
+  ): void {
+    this.chainCount += 1;
+    this.combo += 1;
+    if (this.combo > this.sessionStats.maxCombo) this.sessionStats.maxCombo = this.combo;
+    if (this.combo > this.gsm.state.bestCombo) this.gsm.state.bestCombo = this.combo;
+
+    const layout = this.getBoardLayout();
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+
+    const openedKinds: Partial<Record<BasicDreamKind, number>> = {};
+
+    cells.forEach((key) => {
+      const [r, c] = key.split(',').map(Number);
+      const tile = this.grid[r][c];
+      if (!tile) return;
+
+      // Turn the center of a 4+ match into a special cottonDream jar instead of removing it
+      if (spawnSpecialAt && spawnSpecialAt.r === r && spawnSpecialAt.c === c) {
+        tile.kind = 'cottonDream';
+        tile.matching = false;
+        tile.popOut = 0;
+        const px = layout.left + (c + 0.5) * layout.cell;
+        const py = layout.top + (r + 0.5) * layout.cell;
+        this.spawnCorkBurst(px, py, '#fff2db', 12);
+        this.callbacks.onFloatingText('🍭 綿菓子瓶 誕生！', px, py - 12, '#fff2db');
+        return;
+      }
+
+      tile.matching = true;
+      tile.popOut = 0;
+
+      const px = layout.left + (c + 0.5) * layout.cell;
+      const py = layout.top + (r + 0.5) * layout.cell;
+      sumX += px;
+      sumY += py;
+      count += 1;
+
+      const def = DREAM_TOKEN_MAP[tile.kind];
+      this.spawnCorkBurst(px, py, def.cssColor, 7);
+
+      if (tile.kind !== 'cottonDream') {
+        openedKinds[tile.kind] = (openedKinds[tile.kind] || 0) + 1;
+      }
+    });
+
+    // Update quotas & 3D greenhouse reactions
+    let quotaProgressMade = false;
+    (Object.keys(openedKinds) as BasicDreamKind[]).forEach((k) => {
+      const n = openedKinds[k] || 0;
+      const pedIdx = KIND_TO_PEDESTAL[k];
+      this.vaultScene.pulsePedestal(pedIdx);
+      const ped = DREAM_PEDESTALS[pedIdx];
+      this.vaultScene.launchDreamReturnArc(ped.x, 1.15, ped.z, DREAM_TOKEN_MAP[k].colorHex);
+
+      for (const q of this.quotas) {
+        if (q.kind === k && q.current < q.target) {
+          q.current = Math.min(q.target, q.current + n);
+          quotaProgressMade = true;
+        }
+      }
+    });
+
+    if (quotaProgressMade) {
+      this.syncOrderCard();
+    }
+
+    // Scoring & currency
+    const chainMult = 1 + (this.chainCount - 1) * 0.45;
+    const feverMult = this.isFever ? 2 : 1;
+    const dropsGain = Math.round(
+      count * 14 * chainMult * feverMult * this.gsm.getDropsMultiplier()
+    );
+    const scoreGain = dropsGain * 10;
+
+    this.gsm.state.drops += dropsGain;
+    this.gsm.state.totalDropsEarned += dropsGain;
+    this.gsm.state.totalLidsOpened += count;
+    this.gsm.state.totalDreamsReturned += Math.max(1, Math.floor(count / 3));
+    this.gsm.state.satchelFill = Math.min(
+      this.gsm.getSatchelCapacity(),
+      this.gsm.state.satchelFill + Math.max(1, Math.floor(count / 2))
+    );
+
+    this.sessionStats.lightsGathered += count;
+    this.sessionStats.lidsOpened += count;
+    this.sessionStats.dreamsAwakened += Math.max(1, Math.floor(count / 3));
+    this.sessionStats.dropsEarned += dropsGain;
+    this.sessionStats.score += scoreGain;
+    if (this.sessionStats.score > this.gsm.state.bestScore) {
+      this.gsm.state.bestScore = this.sessionStats.score;
+    }
+
+    // Charge "おかえり" Lid Open skill & NO EXPIRATION Fever
+    const skillReq = Math.max(6, 11 - this.gsm.state.upgrades.slidingLadder);
+    this.lidCharge = Math.min(skillReq, this.lidCharge + count);
+    this.callbacks.onLidCooldownChange(
+      this.lidCharge / skillReq,
+      this.lidCharge >= skillReq,
+      this.isLidOpening
+    );
+
+    if (!this.isFever) {
+      this.feverGauge = Math.min(100, this.feverGauge + count * (3.6 + this.chainCount * 1.4));
+      this.callbacks.onFeverChange(false, this.feverGauge, 0);
+    }
+
+    // Audio & Actor feedback
+    if (this.chainCount >= 2 || count >= 4) {
+      this.audio.playDreamAwakenSE();
+      this.actor.triggerCelebrate();
+    } else {
+      this.audio.playDreamCollectSE(this.combo, false);
+      this.actor.triggerPickupPop();
+    }
+
+    if (count > 0) {
+      const avgX = sumX / count;
+      const avgY = sumY / count;
+      const label =
+        this.chainCount >= 2
+          ? `✨ ${this.chainCount} CHAIN! +${dropsGain}`
+          : `おかえり！ +${dropsGain}`;
+      this.callbacks.onFloatingText(
+        label,
+        avgX,
+        avgY - 12,
+        this.chainCount >= 2 ? '#ffe49e' : '#ffc8dc'
+      );
+      this.rings.push({
+        x: avgX,
+        y: avgY,
+        radius: 14,
+        maxRadius: 68 + this.chainCount * 18,
+        color: this.chainCount >= 2 ? '#ffe49e' : '#ffc8dc',
+        alpha: 0.85,
+      });
+    }
+
+    // Auto-store satchel when full
+    if (this.gsm.state.satchelFill >= this.gsm.getSatchelCapacity()) {
+      this.storeDreamSatchel();
+    }
+
+    this.callbacks.onComboChange(this.combo, chainMult);
+    this.emitStageProgress();
+    this.callbacks.onStateDirty();
+
+    this.phase = 'popping';
+    this.phaseTimer = 0;
+  }
+
+  private collapseAndRefill(): void {
+    let spawnedFeverSpecial = false;
+    for (let c = 0; c < GRID_COLS; c++) {
+      let writeRow = GRID_ROWS - 1;
+      for (let r = GRID_ROWS - 1; r >= 0; r--) {
+        const tile = this.grid[r][c];
+        if (tile && !tile.matching) {
+          this.grid[writeRow][c] = tile;
+          if (writeRow !== r) {
+            tile.row = writeRow;
+            this.grid[r][c] = null;
+          }
+          writeRow--;
+        } else {
+          this.grid[r][c] = null;
+        }
+      }
+
+      let spawnIdx = 1;
+      for (let r = writeRow; r >= 0; r--) {
+        let kind: TileKind = this.randomBasicKind();
+        if (this.isFever && !spawnedFeverSpecial && Math.random() < 0.35) {
+          kind = 'cottonDream';
+          spawnedFeverSpecial = true;
+        }
+        this.grid[r][c] = this.createTile(r, c, kind, spawnIdx + 0.6);
+        spawnIdx++;
+      }
+    }
+
+    this.phase = 'falling';
+  }
+
+  private hasAnyValidMove(): boolean {
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const t = this.grid[r][c];
+        if (!t) continue;
+        if (t.kind === 'cottonDream') return true;
+        if (c + 1 < GRID_COLS && this.wouldSwapMatch(r, c, r, c + 1)) return true;
+        if (r + 1 < GRID_ROWS && this.wouldSwapMatch(r, c, r + 1, c)) return true;
+      }
+    }
+    return false;
+  }
+
+  private wouldSwapMatch(r1: number, c1: number, r2: number, c2: number): boolean {
+    const a = this.grid[r1][c1];
+    const b = this.grid[r2][c2];
+    if (!a || !b || a.kind === b.kind) return false;
+    this.grid[r1][c1] = b;
+    this.grid[r2][c2] = a;
+    const res = this.findMatchGroups().cells.size > 0;
+    this.grid[r1][c1] = a;
+    this.grid[r2][c2] = b;
+    return res;
+  }
+
+  private shuffleBoard(announce = true): void {
+    const tiles: JarTile[] = [];
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        if (this.grid[r][c]) tiles.push(this.grid[r][c]!);
+      }
+    }
+    for (let i = tiles.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [tiles[i], tiles[j]] = [tiles[j], tiles[i]];
+    }
+    let idx = 0;
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const t = tiles[idx++];
+        t.row = r;
+        t.col = c;
+        t.y = r - 1.2;
+        this.grid[r][c] = t;
+      }
+    }
+    if (announce) {
+      const layout = this.getBoardLayout();
+      this.callbacks.onFloatingText('✨ 棚をそっと並べかえました', layout.cx, layout.cy, '#ffe49e');
+    }
+  }
+
+  private checkStageEnd(): void {
+    const allDone = this.quotas.every((q) => q.current >= q.target);
+    if (allDone) {
+      this.phase = 'stage_end';
+      const moveBonusDrops = Math.round(
+        this.movesLeft * 28 * this.gsm.getDropsMultiplier()
+      );
+      const stageJars = 1 + Math.floor(this.stageNum / 2);
+
+      this.gsm.state.drops += moveBonusDrops;
+      this.gsm.state.totalDropsEarned += moveBonusDrops;
+      this.gsm.state.jars += stageJars;
+      this.gsm.state.totalOrdersCompleted += 1;
+
+      this.sessionStats.ordersCompleted += 1;
+      this.sessionStats.dropsEarned += moveBonusDrops;
+      this.sessionStats.jarsEarned += stageJars;
+      this.sessionStats.score += moveBonusDrops * 10 + 400;
+      if (this.sessionStats.score > this.gsm.state.bestScore) {
+        this.gsm.state.bestScore = this.sessionStats.score;
+      }
+
+      this.audio.playOrderCompleteSE(true);
+      this.actor.triggerCelebrate();
+      this.callbacks.onOrderCompleted(
+        `Stage ${this.stageNum} クリア！`,
+        `残り${this.movesLeft}手ボーナス +${moveBonusDrops} 夢のしずく`,
+        stageJars
+      );
+      this.callbacks.onStateDirty();
+      this.callbacks.onStageComplete(this.stageNum, true, this.movesLeft);
+      return;
+    }
+
+    if (this.movesLeft <= 0 && !this.isFever) {
+      if (!this.cottonGraceUsed) {
+        // Casual-friendly one-time cotton candy grace (+5 moves)!
+        this.cottonGraceUsed = true;
+        this.movesLeft = 5;
+        const layout = this.getBoardLayout();
+        this.audio.playLidOpenWaveSE();
+        this.callbacks.onFloatingText(
+          '🍭 綿菓子のひとやすみ！ +5手',
+          layout.cx,
+          layout.cy,
+          '#ffc8dc',
+          'あとすこし、ゆっくりどうぞ'
+        );
+        this.emitStageProgress();
+        return;
+      }
+
+      this.phase = 'stage_end';
+      this.callbacks.onStateDirty();
+      this.callbacks.onStageComplete(this.stageNum, false, 0);
+    }
+  }
+
+  /** "おかえり" Lid-Open Skill (🏺 / Space): Opens all jars of the most needed quota color! */
+  public triggerLidOpen(): void {
+    const skillReq = Math.max(6, 11 - this.gsm.state.upgrades.slidingLadder);
+    if (this.lidCharge < skillReq || this.phase !== 'idle') return;
+
+    this.lidCharge = 0;
+    this.isLidOpening = true;
+    this.lidOpenAnimTimer = 1.1;
+    this.callbacks.onLidCooldownChange(0, false, true);
+
+    // Pick the unfinished quota color with most jars on board
+    let targetKind: BasicDreamKind = BASIC_KINDS[0];
+    let bestScore = -1;
+    for (const q of this.quotas) {
+      if (q.current >= q.target) continue;
+      let count = 0;
+      for (let r = 0; r < GRID_ROWS; r++) {
+        for (let c = 0; c < GRID_COLS; c++) {
+          if (this.grid[r][c]?.kind === q.kind) count++;
+        }
+      }
+      if (count > bestScore) {
+        bestScore = count;
+        targetKind = q.kind;
+      }
+    }
+
+    const toClear = new Set<string>();
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        if (this.grid[r][c]?.kind === targetKind) {
+          toClear.add(`${r},${c}`);
         }
       }
     }
 
-    // Update 4 Dream Showcase Pedestals & draw warm dream-light streams from Yumeatsume's glass jar
-    let awakeningAny = false;
-    let lookPedestal: { x: number; z: number } | null = null;
-    const awakenRate = this.gsm.getAwakenRate();
-    const beamPairs: { pedestalId: number; color: string }[] = [];
+    if (toClear.size === 0) return;
 
-    for (const pd of this.pedestals) {
-      const def = DREAM_PEDESTALS[pd.id];
-      if (pd.cooldown > 0) {
-        pd.cooldown = Math.max(0, pd.cooldown - dt);
-        if (pd.cooldown <= 0) {
-          pd.progress = 26;
-          pd.lastStepIndex = 1;
-        }
-        this.vaultScene.updatePedestalVisual(pd.id, 100, false, true, false, elapsed);
-        continue;
+    this.audio.playLidOpenWaveSE();
+    this.actor.triggerLidOpenWave(this.gsm.getLidOpenRadius());
+    this.vaultScene.triggerShake(0.24, 0.12);
+
+    const layout = this.getBoardLayout();
+    const def = DREAM_TOKEN_MAP[targetKind];
+    this.callbacks.onFloatingText(
+      `🏺 「おかえり！」 ${def.shortName} 一斉オープン！`,
+      layout.cx,
+      layout.cy - 20,
+      def.cssColor
+    );
+
+    this.chainCount = 0;
+    this.markAndStartPop(toClear, null);
+  }
+
+  public storeDreamSatchel(): boolean {
+    const cap = this.gsm.getSatchelCapacity();
+    if (this.gsm.state.satchelFill < cap) return false;
+    this.gsm.state.satchelFill = 0;
+    const jars = this.gsm.getJarsPerSatchelStore();
+    this.gsm.state.jars += jars;
+    this.gsm.state.totalSatchelsStored += 1;
+    this.sessionStats.satchelsStored += 1;
+    this.sessionStats.jarsEarned += jars;
+
+    this.audio.playSatchelStoreSE();
+    this.actor.triggerCelebrate();
+
+    const layout = this.getBoardLayout();
+    this.callbacks.onFloatingText(
+      `🎒 夢の鞄にお届け！ +${jars} おかえりの瓶`,
+      layout.cx,
+      layout.top - 14,
+      '#ffe49e'
+    );
+    this.callbacks.onStateDirty();
+    return true;
+  }
+
+  public activateFever(): boolean {
+    if (this.isFever || this.feverGauge < 100) return false;
+    this.isFever = true;
+    this.feverGauge = 100;
+    this.feverMovesLeft = 5;
+    this.audio.playFeverSE();
+    this.actor.triggerCelebrate();
+    this.vaultScene.triggerShake(0.26, 0.14);
+    this.callbacks.onFeverChange(true, 100, this.feverMovesLeft);
+    this.emitStageProgress();
+    return true;
+  }
+
+  private spawnCorkBurst(x: number, y: number, color: string, count: number): void {
+    // Cork popping upward
+    this.particles.push({
+      x,
+      y: y - 10,
+      vx: (Math.random() - 0.5) * 70,
+      vy: -135 - Math.random() * 55,
+      color: '#d4a373',
+      size: 6,
+      life: 0,
+      maxLife: 0.52,
+      isCork: true,
+    });
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 40 + Math.random() * 125;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 35,
+        color,
+        size: 2.2 + Math.random() * 3.2,
+        life: 0,
+        maxLife: 0.45 + Math.random() * 0.35,
+        isCork: false,
+      });
+    }
+  }
+
+  public update(elapsed: number, dt: number, _beatFloat: number, active: boolean): void {
+    if (this.lidOpenAnimTimer > 0) {
+      this.lidOpenAnimTimer = Math.max(0, this.lidOpenAnimTimer - dt);
+      if (this.lidOpenAnimTimer <= 0) {
+        this.isLidOpening = false;
+        const skillReq = Math.max(6, 11 - this.gsm.state.upgrades.slidingLadder);
+        this.callbacks.onLidCooldownChange(this.lidCharge / skillReq, this.lidCharge >= skillReq, false);
       }
-
-      const dist = Math.hypot(this.posX - def.x, this.posZ - def.z);
-      const inRange = active && (dist <= reach + 0.44 || this.isFever);
-
-      if (inRange) {
-        pd.awakening = true;
-        awakeningAny = true;
-        if (!lookPedestal) lookPedestal = { x: def.x, z: def.z };
-        const rate = this.isFever ? awakenRate * 0.72 : awakenRate;
-        pd.progress = Math.min(100, pd.progress + rate * dt);
-        beamPairs.push({ pedestalId: pd.id, color: def.cssColor });
-
-        const stepIdx = Math.floor(pd.progress / 25);
-        if (stepIdx > pd.lastStepIndex && stepIdx < 4) {
-          pd.lastStepIndex = stepIdx;
-          this.audio.playAwakenStepSE(stepIdx);
-          this.vaultScene.pulsePedestal(pd.id);
-        }
-
-        if (pd.progress >= 100) {
-          this.completeDreamPedestal(pd);
-        }
-      } else {
-        pd.awakening = false;
-        if (active && !this.isLidOpening) {
-          pd.progress = Math.max(8, pd.progress - track.pedestalDrainSpeed * dt);
-          pd.lastStepIndex = Math.floor(pd.progress / 25);
-        }
-      }
-
-      const urgent = pd.progress < 25;
-      this.vaultScene.updatePedestalVisual(pd.id, pd.progress, urgent, false, pd.awakening, elapsed);
     }
 
-    this.actor.setAwakeningDream(awakeningAny);
-    this.actor.setMotion(this.posX, this.posZ, this.velX, this.velZ, dt, lookPedestal);
+    // Update 3D specimen jar pedestals to mirror quota progress
+    for (const q of this.quotas) {
+      const pedIdx = KIND_TO_PEDESTAL[q.kind];
+      const pct = Math.min(100, (q.current / Math.max(1, q.target)) * 100);
+      this.vaultScene.updatePedestalVisual(pedIdx, pct, false, q.current >= q.target, pct > 0, elapsed);
+    }
 
-    // Render 2D FX Canvas (Dream Glass Jar light threads + sparkling dream particles)
-    this.fxCtx.clearRect(0, 0, this.fxW, this.fxH);
+    if (active) {
+      if (this.phase === 'swapping' && this.swapAnim) {
+        this.swapAnim.t += dt * 7.2;
+        const a = this.grid[this.swapAnim.r1][this.swapAnim.c1];
+        const b = this.grid[this.swapAnim.r2][this.swapAnim.c2];
+        const u = Math.min(1, this.swapAnim.t);
+        const ease = u * (2 - u);
 
-    if (beamPairs.length > 0 && active) {
-      this.actor.getJarOriginWorldPos(this.tmpJarVec);
-      const from = this.vaultScene.projectToScreen(this.tmpJarVec, this.fxW, this.fxH);
+        if (a && b) {
+          if (!this.swapAnim.reverting) {
+            a.x = this.swapAnim.c1 + (this.swapAnim.c2 - this.swapAnim.c1) * ease;
+            a.y = this.swapAnim.r1 + (this.swapAnim.r2 - this.swapAnim.r1) * ease;
+            b.x = this.swapAnim.c2 + (this.swapAnim.c1 - this.swapAnim.c2) * ease;
+            b.y = this.swapAnim.r2 + (this.swapAnim.r1 - this.swapAnim.r2) * ease;
+          } else {
+            a.x = this.swapAnim.c2 + (this.swapAnim.c1 - this.swapAnim.c2) * ease;
+            a.y = this.swapAnim.r2 + (this.swapAnim.r1 - this.swapAnim.r2) * ease;
+            b.x = this.swapAnim.c1 + (this.swapAnim.c2 - this.swapAnim.c1) * ease;
+            b.y = this.swapAnim.r1 + (this.swapAnim.r2 - this.swapAnim.r1) * ease;
+          }
+        }
 
-      for (const bp of beamPairs) {
-        const def = DREAM_PEDESTALS[bp.pedestalId];
-        this.tmpVec.set(def.x, 0.85, def.z);
-        const to = this.vaultScene.projectToScreen(this.tmpVec, this.fxW, this.fxH);
+        if (this.swapAnim.t >= 1) {
+          if (!this.swapAnim.reverting) {
+            // Commit swap in grid
+            this.grid[this.swapAnim.r1][this.swapAnim.c1] = b;
+            this.grid[this.swapAnim.r2][this.swapAnim.c2] = a;
+            if (a) {
+              a.row = this.swapAnim.r2;
+              a.col = this.swapAnim.c2;
+              a.x = a.col;
+              a.y = a.row;
+            }
+            if (b) {
+              b.row = this.swapAnim.r1;
+              b.col = this.swapAnim.c1;
+              b.x = b.col;
+              b.y = b.row;
+            }
 
-        this.fxCtx.save();
-        this.fxCtx.strokeStyle = bp.color;
-        this.fxCtx.lineWidth = this.isFever ? 3.4 : 2.6;
-        this.fxCtx.shadowColor = bp.color;
-        this.fxCtx.shadowBlur = 12;
-        this.fxCtx.setLineDash([7, 6]);
-        this.fxCtx.lineDashOffset = -elapsed * 55;
-        this.fxCtx.beginPath();
-        this.fxCtx.moveTo(from.x, from.y);
-        const mx = (from.x + to.x) * 0.5;
-        const my = (from.y + to.y) * 0.5 - 22;
-        this.fxCtx.quadraticCurveTo(mx, my, to.x, to.y);
-        this.fxCtx.stroke();
-        this.fxCtx.restore();
+            const { cells, spawnSpecialAt } = this.findMatchGroups();
+            if (cells.size > 0) {
+              this.swapAnim = null;
+              this.chainCount = 0;
+              this.consumeMove();
+              this.markAndStartPop(cells, spawnSpecialAt);
+            } else {
+              // Swap back gently without spending a move!
+              this.grid[this.swapAnim.r1][this.swapAnim.c1] = a;
+              this.grid[this.swapAnim.r2][this.swapAnim.c2] = b;
+              if (a) {
+                a.row = this.swapAnim.r1;
+                a.col = this.swapAnim.c1;
+              }
+              if (b) {
+                b.row = this.swapAnim.r2;
+                b.col = this.swapAnim.c2;
+              }
+              this.swapAnim.t = 0;
+              this.swapAnim.reverting = true;
+            }
+          } else {
+            if (a) {
+              a.x = a.col;
+              a.y = a.row;
+            }
+            if (b) {
+              b.x = b.col;
+              b.y = b.row;
+            }
+            this.swapAnim = null;
+            this.phase = 'idle';
+          }
+        }
+      } else if (this.phase === 'popping') {
+        this.phaseTimer += dt;
+        for (let r = 0; r < GRID_ROWS; r++) {
+          for (let c = 0; c < GRID_COLS; c++) {
+            const t = this.grid[r][c];
+            if (t && t.matching) {
+              t.popOut = Math.min(1, this.phaseTimer / 0.24);
+            }
+          }
+        }
+        if (this.phaseTimer >= 0.24) {
+          this.collapseAndRefill();
+        }
+      } else if (this.phase === 'falling') {
+        let anyMoving = false;
+        const speed = 13.5 * dt;
+        for (let r = 0; r < GRID_ROWS; r++) {
+          for (let c = 0; c < GRID_COLS; c++) {
+            const t = this.grid[r][c];
+            if (!t) continue;
+            if (t.y < t.row) {
+              t.y = Math.min(t.row, t.y + speed);
+              if (t.y < t.row) anyMoving = true;
+            }
+            if (t.x !== t.col) {
+              t.x += (t.col - t.x) * Math.min(1, dt * 16);
+              if (Math.abs(t.x - t.col) < 0.01) t.x = t.col;
+              else anyMoving = true;
+            }
+          }
+        }
+        if (!anyMoving) {
+          const { cells, spawnSpecialAt } = this.findMatchGroups();
+          if (cells.size > 0) {
+            this.markAndStartPop(cells, spawnSpecialAt);
+          } else {
+            this.phase = 'idle';
+            this.checkStageEnd();
+            if (this.phase === 'idle' && !this.hasAnyValidMove()) {
+              this.shuffleBoard(true);
+              this.phase = 'falling';
+            }
+          }
+        }
       }
     }
 
-    for (let i = this.fxParticles.length - 1; i >= 0; i--) {
-      const p = this.fxParticles[i];
+    // Update particles & rings
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
       p.life += dt;
       if (p.life >= p.maxLife) {
-        this.fxParticles.splice(i, 1);
+        this.particles.splice(i, 1);
         continue;
       }
-      const u = p.life / p.maxLife;
-      const alpha = (1 - u) * p.alpha;
-      this.fxCtx.save();
-      this.fxCtx.globalAlpha = Math.max(0, alpha);
-      if (p.kind === 'ring') {
-        this.fxCtx.strokeStyle = p.color;
-        this.fxCtx.lineWidth = 3 * (1 - u);
-        this.fxCtx.beginPath();
-        this.fxCtx.arc(p.x, p.y, p.size + u * 68, 0, Math.PI * 2);
-        this.fxCtx.stroke();
-      } else {
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.vy += 60 * dt;
-        this.fxCtx.fillStyle = p.color;
-        if (p.kind === 'star') {
-          this.drawStarShape2D(this.fxCtx, p.x, p.y, p.size * (1 - u * 0.35));
-        } else {
-          this.fxCtx.beginPath();
-          this.fxCtx.arc(p.x, p.y, p.size * (1 - u * 0.4), 0, Math.PI * 2);
-          this.fxCtx.fill();
-        }
-      }
-      this.fxCtx.restore();
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += (p.isCork ? 340 : 120) * dt;
     }
+
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i];
+      r.radius += (r.maxRadius - r.radius) * Math.min(1, dt * 8);
+      r.alpha -= dt * 1.9;
+      if (r.alpha <= 0.02) this.rings.splice(i, 1);
+    }
+
+    this.renderFx(elapsed, active);
+  }
+
+  private renderFx(elapsed: number, active: boolean): void {
+    const ctx = this.fxCtx;
+    ctx.clearRect(0, 0, this.fxWidth, this.fxHeight);
+    if (!active || this.grid.length === 0) return;
+
+    const layout = this.getBoardLayout();
+
+    // Glass greenhouse shelf backdrop
+    ctx.save();
+    ctx.shadowColor = this.isFever ? 'rgba(255, 210, 150, 0.55)' : 'rgba(6, 12, 26, 0.72)';
+    ctx.shadowBlur = 24;
+    ctx.fillStyle = this.isFever ? 'rgba(34, 24, 52, 0.78)' : 'rgba(13, 22, 42, 0.74)';
+    this.roundRect(ctx, layout.left - 12, layout.top - 12, layout.size + 24, layout.size + 24, 18);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // Brass-and-glass shelf frame border
+    ctx.strokeStyle = this.isFever ? 'rgba(255, 224, 150, 0.85)' : 'rgba(196, 224, 255, 0.42)';
+    ctx.lineWidth = this.isFever ? 2.6 : 1.8;
+    this.roundRect(ctx, layout.left - 12, layout.top - 12, layout.size + 24, layout.size + 24, 18);
+    ctx.stroke();
+
+    // Subtle wooden shelf ledges per row
+    for (let r = 1; r < GRID_ROWS; r++) {
+      const sy = layout.top + r * layout.cell;
+      ctx.strokeStyle = 'rgba(214, 188, 156, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(layout.left - 4, sy);
+      ctx.lineTo(layout.left + layout.size + 4, sy);
+      ctx.stroke();
+    }
+
+    // Clip tiles gently inside shelf area
+    ctx.save();
+    this.roundRect(ctx, layout.left - 8, layout.top - 8, layout.size + 16, layout.size + 16, 14);
+    ctx.clip();
+
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const tile = this.grid[r][c];
+        if (!tile) continue;
+        const isSelected =
+          this.selectedCell !== null && this.selectedCell.r === r && this.selectedCell.c === c;
+        this.drawJarTile(ctx, tile, layout, elapsed, isSelected);
+      }
+    }
+
+    ctx.restore();
+    ctx.restore();
+
+    // Draw expanding rings
+    for (const ring of this.rings) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ring.x, ring.y, ring.radius, 0, Math.PI * 2);
+      ctx.strokeStyle = ring.color;
+      ctx.globalAlpha = Math.max(0, ring.alpha);
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Draw cork & dream light particles
+    for (const p of this.particles) {
+      const alpha = 1 - p.life / p.maxLife;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, alpha);
+      ctx.fillStyle = p.color;
+      if (p.isCork) {
+        ctx.fillRect(p.x - p.size * 0.6, p.y - p.size * 0.45, p.size * 1.2, p.size * 0.9);
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (0.4 + alpha * 0.6), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawJarTile(
+    ctx: CanvasRenderingContext2D,
+    tile: JarTile,
+    layout: { left: number; top: number; cell: number },
+    elapsed: number,
+    isSelected: boolean
+  ): void {
+    const def = DREAM_TOKEN_MAP[tile.kind];
+    const cx = layout.left + (tile.x + 0.5) * layout.cell;
+    const cy = layout.top + (tile.y + 0.5) * layout.cell;
+    const jarW = layout.cell * 0.72;
+    const jarH = layout.cell * 0.76;
+
+    const popScale = tile.matching ? 1 + tile.popOut * 0.35 : isSelected ? 1.12 : 1;
+    const alpha = tile.matching ? Math.max(0, 1 - tile.popOut) : 1;
+    const bob = isSelected ? Math.sin(elapsed * 9) * 2.5 : Math.sin(elapsed * 2.2 + tile.wobble) * 1.0;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx, cy + bob);
+    ctx.scale(popScale, popScale);
+
+    // Selection glow ring
+    if (isSelected) {
+      ctx.beginPath();
+      ctx.arc(0, 0, layout.cell * 0.46, 0, Math.PI * 2);
+      ctx.strokeStyle = '#fff0b2';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+    }
+
+    // Special rainbow shimmer for cottonDream jar
+    if (tile.kind === 'cottonDream') {
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, jarW * 0.75);
+      glow.addColorStop(0, 'rgba(255, 224, 240, 0.85)');
+      glow.addColorStop(1, 'rgba(255, 180, 216, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, jarW * 0.75, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Cork stopper on top of jar (lifts up when matching!)
+    const corkLift = tile.matching ? tile.popOut * 14 : 0;
+    ctx.fillStyle = '#c89262';
+    this.roundRect(ctx, -jarW * 0.24, -jarH * 0.52 - corkLift, jarW * 0.48, jarH * 0.16, 3);
+    ctx.fill();
+
+    // Glass jar body
+    const bodyGrad = ctx.createLinearGradient(-jarW * 0.4, -jarH * 0.35, jarW * 0.4, jarH * 0.45);
+    bodyGrad.addColorStop(0, 'rgba(255, 255, 255, 0.32)');
+    bodyGrad.addColorStop(0.35, def.cssColor);
+    bodyGrad.addColorStop(1, 'rgba(24, 34, 62, 0.55)');
+
+    this.roundRect(ctx, -jarW * 0.44, -jarH * 0.34, jarW * 0.88, jarH * 0.78, 10);
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+
+    ctx.strokeStyle = tile.kind === 'cottonDream' ? '#ffe8a8' : 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = tile.kind === 'cottonDream' ? 2.4 : 1.5;
+    ctx.stroke();
+
+    // Glass highlight reflection
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+    this.roundRect(ctx, -jarW * 0.32, -jarH * 0.24, jarW * 0.14, jarH * 0.48, 4);
+    ctx.fill();
+
+    // Dream icon inside the jar
+    ctx.font = `${Math.round(layout.cell * 0.4)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(def.icon, 0, jarH * 0.06);
+
+    ctx.restore();
+  }
+
+  private roundRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number
+  ): void {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
   }
 }

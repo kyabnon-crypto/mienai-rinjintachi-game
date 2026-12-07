@@ -39,10 +39,10 @@ export class YumeatsumeAudioEngine {
     }
   }
 
-  public init(initialTrack: YumeatsumeTrackId): void {
+  public init(initialTrack: YumeatsumeTrackId, loop = true): void {
     if (this.ctx) {
       this.unlockOnGesture();
-      void this.switchTrack(initialTrack, 0, 0.45, false);
+      void this.switchTrack(initialTrack, 0, 0.45, loop);
       return;
     }
 
@@ -71,7 +71,7 @@ export class YumeatsumeAudioEngine {
 
     (['dreamy', 'normal', 'instrumental'] as YumeatsumeTrackId[]).forEach((id) => {
       const el = new Audio(YUMEATSUME_TRACKS[id].url);
-      el.loop = false;
+      el.loop = loop;
       el.preload = 'auto';
       el.crossOrigin = 'anonymous';
       el.setAttribute('playsinline', '');
@@ -84,7 +84,7 @@ export class YumeatsumeAudioEngine {
     });
 
     this.isReady = true;
-    void this.switchTrack(initialTrack, 0, 0.45, false);
+    void this.switchTrack(initialTrack, 0, 0.45, loop);
   }
 
   public setBgmVolume(v: number): void {

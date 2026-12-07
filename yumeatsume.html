@@ -44,7 +44,7 @@
             夜の丘の夢の保管庫へ入る
           </button>
           <p class="title-hint">
-            起動時に自動で横画面表示 ・ タップ / ドラッグ / WASD で移動＆夢の目覚め ・ 🏺 / Space で「おかえり」ふた開け ・ 音声ON推奨
+            起動時に自動で横画面表示 ・ 隣り合う夢ガラス瓶をスワイプ/タップで入れ替え3つ揃える連鎖パズル ・ 🏺 / Space で一斉ふた開け ・ 音声ON推奨
           </p>
           <div id="loading-status" class="loading-status">3Dモデルと楽曲を準備しています…</div>
           <a href="./index.html" class="portal-back-link">← 見えない隣人たち 一覧へもどる</a>
@@ -78,16 +78,16 @@
                 <strong id="hud-jars">0</strong>
               </div>
             </div>
-            <div class="shield-pill" title="綿菓子のやすらぎ（ため息の霧防御）">
+            <div class="shield-pill" title="綿菓子のやすらぎ（ステージ開始時の手数ボーナス）">
               <span class="shield-label">やすらぎ</span>
               <span id="hud-shields" class="shield-marks">―</span>
             </div>
           </div>
 
           <div class="hud-top-right">
-            <div class="time-pill" title="楽曲の残り時間">
+            <div class="time-pill" title="現在のステージと残り手数">
               <span class="time-dot"></span>
-              <strong id="hud-time-left">1:02</strong>
+              <strong id="hud-time-left">St.1 残16手</strong>
             </div>
             <div class="track-switcher" role="group" aria-label="楽曲バージョン切替">
               <button class="track-btn active" data-track="dreamy" type="button">
@@ -115,22 +115,22 @@
 
         <!-- Center Top: Active Dream Return Order + NO EXPIRATION Fever Banner + Combo -->
         <div class="hud-center-top">
-          <div id="order-card" class="order-card" aria-label="今夜のおかえりリクエスト">
+          <div id="order-card" class="order-card" aria-label="今夜のおかえりノルマ">
             <div class="order-head">
-              <span class="order-tag">今夜のおかえりリクエスト</span>
-              <strong id="order-name" class="order-name">二十年前の古いギターの夢、おかえり</strong>
+              <span class="order-tag">ステージノルマ</span>
+              <strong id="order-name" class="order-name">Stage 1 ノルマ</strong>
             </div>
             <div id="order-slots" class="order-slots"></div>
           </div>
 
           <div id="fever-banner" class="fever-banner hidden">
             <span class="fever-title">NO EXPIRATION — 賞味期限のない夜</span>
-            <span id="fever-timer" class="fever-timer">14.0s</span>
+            <span id="fever-timer" class="fever-timer">あと5手無料</span>
           </div>
 
           <div id="combo-display" class="combo-display hidden">
             <strong id="combo-count">0</strong>
-            <span class="combo-word">COMBO</span>
+            <span class="combo-word">CHAIN</span>
             <span id="combo-mult" class="combo-mult">×1.00</span>
           </div>
         </div>
@@ -147,10 +147,10 @@
 
         <!-- Right-side "おかえり" LID OPEN Action Button -->
         <div class="touch-actions" aria-label="おかえりふた開けアクション">
-          <button id="ctrl-lidopen" class="lid-action-btn ready" type="button" aria-label="おかえりとガラス瓶のふたを開ける">
+          <button id="ctrl-lidopen" class="lid-action-btn ready" type="button" aria-label="ノルマ色のガラス瓶を一斉オープン">
             <span class="lid-icon">🏺</span>
             <span class="lid-text">おかえり</span>
-            <span class="lid-sub">霧晴れ＆全瓶＋</span>
+            <span class="lid-sub">ノルマ色一斉開け</span>
             <span class="lid-cd-track"><span id="lidopen-cd-fill" class="lid-cd-fill"></span></span>
           </button>
         </div>
@@ -196,7 +196,7 @@
           <!-- Right: Now Playing & Hint -->
           <div class="quick-hint-panel">
             <div id="now-playing" class="now-playing">♪ ユメアツメ — Dreamy Ver.</div>
-            <div class="hint-line">夢の光を集め4つの保管瓶を目覚めさせよう ・ 🏺 / Space で「おかえり」</div>
+            <div class="hint-line">同じ夢の瓶を3つ揃えてふたを開けよう ・ 4つ揃いで🍭綿菓子瓶誕生！</div>
           </div>
         </footer>
 

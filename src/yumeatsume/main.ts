@@ -30,6 +30,7 @@ async function bootstrap(): Promise<void> {
   let paused = false;
   let overlayPaused = false;
   let roundComplete = false;
+  let lastStageCleared = false;
   let autoSaveTimer = 0;
   let shownOfflineToast = false;
   let prevUnlockedStories = gsm.getUnlockedStoriesCount();
@@ -53,20 +54,17 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  const startRound = (trackId: YumeatsumeTrackId) => {
+  const startStage = (trackId: YumeatsumeTrackId, advanceStage = false) => {
     roundComplete = false;
     paused = false;
     overlayPaused = false;
     activePointerId = null;
     vaultScene.setCameraMode('play');
-    system.resetSession(true);
+    system.resetSession(true, advanceStage);
     ui.showResultModal(false);
     ui.showPauseModal(false);
 
-    audio.init(trackId);
-    const info = audio.update(0, false);
-    system.resetBeatCursors(info.beatFloat);
-    ui.updateSongProgress(0, info.durationSec);
+    audio.init(trackId, true);
     ui.updateHUD(trackId);
   };
 
@@ -90,20 +88,18 @@ async function bootstrap(): Promise<void> {
     void viewport.enterLandscape().then(applyViewportResize);
   };
 
-  const finishRound = () => {
+  const finishStage = (stageNum: number, cleared: boolean) => {
     if (roundComplete) return;
     roundComplete = true;
+    lastStageCleared = cleared;
     activePointerId = null;
     system.clearKeys();
     if (gsm.state.satchelFill >= gsm.getSatchelCapacity()) {
       system.storeDreamSatchel();
     }
-    audio.stopAll();
     gsm.save();
     const trackTitle = YUMEATSUME_TRACKS[gsm.state.selectedTrack].title;
-    ui.updateSongProgress(1, 0);
-    ui.showResultModal(true, trackTitle, { ...system.sessionStats });
-    audio.playOrderCompleteSE(true);
+    ui.showResultModal(true, trackTitle, { ...system.sessionStats }, { stageNum, cleared });
   };
 
   const returnToLobby = () => {
@@ -112,11 +108,12 @@ async function bootstrap(): Promise<void> {
     paused = false;
     overlayPaused = false;
     roundComplete = false;
+    lastStageCleared = false;
     activePointerId = null;
     system.clearKeys();
     gsm.save();
     audio.stopAll();
-    system.resetSession(false);
+    system.resetSession(false, false);
     vaultScene.setCameraMode('lobby');
     ui.returnToLobby();
     void viewport.exitLandscape().then(applyViewportResize);
@@ -136,7 +133,7 @@ async function bootstrap(): Promise<void> {
       applyViewportResize();
 
       ui.enterGame();
-      startRound(gsm.state.selectedTrack);
+      startStage(gsm.state.selectedTrack, false);
 
       if (gsm.offlineEarnedDrops > 0 && !shownOfflineToast) {
         shownOfflineToast = true;
@@ -147,8 +144,8 @@ async function bootstrap(): Promise<void> {
         );
       } else {
         ui.showToast(
-          '夜の丘のガラス温室「夢の保管庫」へようこそ',
-          'こぼれた夢の光を集めて4つの保管瓶を目覚めさせよう！🏺 / Space で「おかえり」のふた開け！',
+          '夢ガラス瓶パズル — 夢の保管庫へようこそ',
+          '同じ夢の瓶を3つ以上並べて「おかえり」とふたを開けよう！4つ揃えると綿菓子スペシャル瓶が誕生！',
           'conservatory'
         );
       }
@@ -156,7 +153,7 @@ async function bootstrap(): Promise<void> {
 
     onRetry: () => {
       if (!started) return;
-      startRound(gsm.state.selectedTrack);
+      startStage(gsm.state.selectedTrack, lastStageCleared);
     },
 
     onPause: () => pauseGame(),
@@ -169,7 +166,12 @@ async function bootstrap(): Promise<void> {
       if (roundComplete) {
         if (!open) {
           const trackTitle = YUMEATSUME_TRACKS[gsm.state.selectedTrack].title;
-          ui.showResultModal(true, trackTitle, { ...system.sessionStats });
+          ui.showResultModal(
+            true,
+            trackTitle,
+            { ...system.sessionStats },
+            { stageNum: system.stageNum, cleared: lastStageCleared }
+          );
         }
         return;
       }
@@ -184,10 +186,6 @@ async function bootstrap(): Promise<void> {
 
     onSelectTrack: async (trackId: YumeatsumeTrackId) => {
       if (isGameFrozen()) return;
-      if (system.isFever) {
-        ui.showToast('NO EXPIRATION 発動中です', '賞味期限のない夜終了後に楽曲を切り替えられます', 'gold');
-        return;
-      }
       if (!gsm.isTrackUnlocked(trackId)) {
         const req = YUMEATSUME_TRACKS[trackId].unlockDomeLevel;
         ui.showToast(
@@ -199,13 +197,7 @@ async function bootstrap(): Promise<void> {
       }
       gsm.state.selectedTrack = trackId;
       gsm.save();
-      roundComplete = false;
-      ui.showResultModal(false);
-      system.resetSession(true);
-      await audio.switchTrack(trackId, 0, 0.5, false);
-      const info = audio.update(0, false);
-      system.resetBeatCursors(info.beatFloat);
-      ui.updateSongProgress(0, info.durationSec);
+      await audio.switchTrack(trackId, 0, 0.5, true);
       ui.updateHUD(trackId);
       ui.showToast('楽曲を切り替えました', YUMEATSUME_TRACKS[trackId].title, 'conservatory');
     },
@@ -237,7 +229,7 @@ async function bootstrap(): Promise<void> {
       if (system.activateFever()) {
         ui.showToast(
           '✨ NO EXPIRATION — 賞味期限のない夜！',
-          'ガラス温室が黄金と桜色に輝き、全ため息霧が「綿菓子のきせき夢」へ変化＆自動吸引＆しずく2倍！',
+          '5手分のあいだ手数消費ゼロ＆しずく2倍＆綿菓子スペシャル瓶が降り注ぎます！',
           'gold'
         );
       }
@@ -266,7 +258,7 @@ async function bootstrap(): Promise<void> {
     onResetSave: () => {
       gsm.reset();
       vaultScene.syncUpgrades(gsm.state);
-      system.resetSession(false);
+      system.resetSession(false, false);
       prevUnlockedStories = 0;
       ui.updateHUD(audio.currentTrackId);
       ui.showToast('セーブデータを初期化しました', '新しい夜の夢集めがはじまります', 'conservatory');
@@ -282,7 +274,7 @@ async function bootstrap(): Promise<void> {
     },
     onOrderChange: (order, filled) => ui.updateOrder(order, filled),
     onOrderCompleted: (title, message, jarsEarned) => {
-      ui.showToast(`✨ ${title} 達成！ +${jarsEarned} おかえりの瓶`, message, 'gold');
+      ui.showToast(`✨ ${title} +${jarsEarned} おかえりの瓶`, message, 'gold');
       checkStoryUnlock();
     },
     onFeverChange: (active, pct, rem) => {
@@ -291,6 +283,9 @@ async function bootstrap(): Promise<void> {
     },
     onShieldChange: (shields) => ui.updateShields(shields),
     onLidCooldownChange: (pct, ready, opening) => ui.updateLidCooldown(pct, ready, opening),
+    onStageProgress: (stageNum, movesLeft, quotaRatio, feverMovesLeft) =>
+      ui.updateStageProgress(stageNum, movesLeft, quotaRatio, feverMovesLeft),
+    onStageComplete: (stageNum, cleared) => finishStage(stageNum, cleared),
   });
 
   applyViewportResize();
@@ -303,25 +298,26 @@ async function bootstrap(): Promise<void> {
       ui.setModelReady(true, '夢の保管庫の準備が整いました（軽量モード）');
     });
 
-  // Pointer tap & drag steering inside the glass greenhouse
+  // Pointer tap & swipe to swap glass dream jars
   gameCanvas.addEventListener('pointerdown', (e: PointerEvent) => {
     if (!started || isGameFrozen() || roundComplete) return;
     audio.unlockOnGesture();
     activePointerId = e.pointerId;
     gameCanvas.setPointerCapture(e.pointerId);
     const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+    system.onPointerDown(pt.x, pt.y);
   });
 
   gameCanvas.addEventListener('pointermove', (e: PointerEvent) => {
     if (activePointerId !== e.pointerId || !started || isGameFrozen() || roundComplete) return;
     const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+    system.onPointerMove(pt.x, pt.y);
   });
 
   const releasePointer = (e: PointerEvent) => {
     if (activePointerId === e.pointerId) {
       activePointerId = null;
+      system.onPointerUp();
       try {
         gameCanvas.releasePointerCapture(e.pointerId);
       } catch {
@@ -331,14 +327,6 @@ async function bootstrap(): Promise<void> {
   };
   gameCanvas.addEventListener('pointerup', releasePointer);
   gameCanvas.addEventListener('pointercancel', releasePointer);
-
-  const mapKeyDir = (code: string): 'up' | 'down' | 'left' | 'right' | null => {
-    if (code === 'ArrowUp' || code === 'KeyW') return 'up';
-    if (code === 'ArrowDown' || code === 'KeyS') return 'down';
-    if (code === 'ArrowLeft' || code === 'KeyA') return 'left';
-    if (code === 'ArrowRight' || code === 'KeyD') return 'right';
-    return null;
-  };
 
   window.addEventListener('keydown', (e) => {
     if (!started) return;
@@ -350,14 +338,6 @@ async function bootstrap(): Promise<void> {
       return;
     }
     if (isGameFrozen() || roundComplete) return;
-
-    const dir = mapKeyDir(e.code);
-    if (dir) {
-      e.preventDefault();
-      audio.unlockOnGesture();
-      system.setKey(dir, true);
-      return;
-    }
 
     if (!e.repeat && (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight')) {
       e.preventDefault();
@@ -372,16 +352,11 @@ async function bootstrap(): Promise<void> {
       if (system.activateFever()) {
         ui.showToast(
           '✨ NO EXPIRATION — 賞味期限のない夜！',
-          'ガラス温室が黄金と桜色に輝き、全ため息霧が「綿菓子のきせき夢」へ変化＆自動吸引＆しずく2倍！',
+          '5手分のあいだ手数消費ゼロ＆しずく2倍＆綿菓子スペシャル瓶が降り注ぎます！',
           'gold'
         );
       }
     }
-  });
-
-  window.addEventListener('keyup', (e) => {
-    const dir = mapKeyDir(e.code);
-    if (dir) system.setKey(dir, false);
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -413,18 +388,11 @@ async function bootstrap(): Promise<void> {
     const active = started && !roundComplete;
     if (active) {
       ui.updateBeatDots(beatInfo.beatIndex);
-      if (!system.isFever) {
-        ui.updateSongProgress(beatInfo.progress, beatInfo.remainingSec);
-      }
 
       autoSaveTimer += dt;
       if (autoSaveTimer >= 12) {
         autoSaveTimer = 0;
         gsm.save();
-      }
-
-      if (beatInfo.ended && !system.isFever) {
-        finishRound();
       }
     }
 

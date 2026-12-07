@@ -307,9 +307,16 @@ export class YumeatsumeUIController {
     this.pauseModal.classList.toggle('hidden', !show);
   }
 
-  public showResultModal(show: boolean, trackTitle = '', stats?: YumeatsumeRunStats): void {
+  public showResultModal(
+    show: boolean,
+    trackTitle = '',
+    stats?: YumeatsumeRunStats,
+    stageInfo?: { stageNum: number; cleared: boolean }
+  ): void {
     if (show && stats) {
-      this.elResTrack.textContent = `♪ ${trackTitle}`;
+      this.elResTrack.textContent = stageInfo
+        ? `Stage ${stageInfo.stageNum} ${stageInfo.cleared ? 'CLEAR!' : 'お疲れさま'} ・ ♪ ${trackTitle}`
+        : `♪ ${trackTitle}`;
       this.elResAwakened.textContent = `${stats.dreamsAwakened}個`;
       this.elResLids.textContent = `${stats.lidsOpened}本`;
       this.elResOrders.textContent = `${stats.ordersCompleted}件`;
@@ -317,12 +324,19 @@ export class YumeatsumeUIController {
       this.elResDrops.textContent = `+${stats.dropsEarned.toLocaleString('ja-JP')}`;
       this.elResJars.textContent = `+${stats.jarsEarned}`;
 
+      const btnRetry = document.getElementById('btn-retry') as HTMLButtonElement | null;
+      if (btnRetry && stageInfo) {
+        btnRetry.textContent = stageInfo.cleared
+          ? `🏺 次の夜（Stage ${stageInfo.stageNum + 1}）へ`
+          : `🏺 Stage ${stageInfo.stageNum} をもう一度`;
+      }
+
       const rank =
-        stats.score >= 2200
+        stageInfo?.cleared && stats.score >= 1600
           ? 'S'
-          : stats.score >= 1200
+          : stageInfo?.cleared || stats.score >= 1000
             ? 'A'
-            : stats.score >= 600
+            : stats.score >= 500
               ? 'B'
               : 'C';
       this.elResRank.textContent = rank;
@@ -341,6 +355,19 @@ export class YumeatsumeUIController {
     const m = Math.floor(secs / 60);
     const s = secs % 60;
     this.elTimeLeft.textContent = `${m}:${s < 10 ? '0' : ''}${s}`;
+  }
+
+  public updateStageProgress(
+    stageNum: number,
+    movesLeft: number,
+    quotaRatio: number,
+    feverMovesLeft: number
+  ): void {
+    this.elProgressFill.style.width = `${Math.round(Math.max(0, Math.min(1, quotaRatio)) * 1000) / 10}%`;
+    this.elTimeLeft.textContent =
+      feverMovesLeft > 0
+        ? `St.${stageNum} ✨無料${feverMovesLeft}手`
+        : `St.${stageNum} 残${movesLeft}手`;
   }
 
   public updateBeatDots(beatIndex: number): void {
@@ -379,16 +406,17 @@ export class YumeatsumeUIController {
     this.elOrderCard.classList.add('flash');
   }
 
-  public updateFever(active: boolean, pct: number, remainingSec: number): void {
+  public updateFever(active: boolean, pct: number, remainingMoves: number): void {
     const clamped = Math.max(0, Math.min(100, pct));
     this.elFeverFill.style.width = `${clamped.toFixed(1)}%`;
     this.elFeverBanner.classList.toggle('hidden', !active);
     if (active) {
-      this.elFeverTimer.textContent = `${remainingSec.toFixed(1)}s`;
+      const mv = Math.max(1, Math.round(remainingMoves));
+      this.elFeverTimer.textContent = `あと${mv}手無料`;
       this.btnFever.disabled = true;
       this.btnFever.classList.remove('ready');
       this.btnFever.classList.add('active');
-      this.btnFever.textContent = `✨ 賞味期限のない夜 ${remainingSec.toFixed(1)}s`;
+      this.btnFever.textContent = `✨ 賞味期限のない夜 あと${mv}手`;
     } else {
       this.btnFever.classList.remove('active');
       const ready = clamped >= 100;
