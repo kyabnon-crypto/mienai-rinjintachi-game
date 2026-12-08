@@ -422,6 +422,16 @@ export class WasuredamaUIController {
     this.elTimeLeft.textContent = `${min}:${sec.toString().padStart(2, '0')}`;
   }
 
+  public updateStageProgress(
+    stageNum: number,
+    delivered: number,
+    total: number,
+    holdingCount: number
+  ): void {
+    this.elProgressFill.style.width = `${Math.round((delivered / Math.max(1, total)) * 100)}%`;
+    this.elTimeLeft.textContent = `St.${stageNum} ${delivered}/${total}人 (持${holdingCount})`;
+  }
+
   public showPauseModal(show: boolean, combo = 0): void {
     this.pauseModal.classList.toggle('hidden', !show);
     if (show) {
@@ -431,11 +441,18 @@ export class WasuredamaUIController {
     }
   }
 
-  public showResultModal(show: boolean, trackTitle = '', stats?: WasuredamaRunStats): void {
+  public showResultModal(
+    show: boolean,
+    trackTitle = '',
+    stats?: WasuredamaRunStats,
+    stageNum?: number
+  ): void {
     this.resultModal.classList.toggle('hidden', !show);
     if (!show || !stats) return;
 
-    this.elResTrack.textContent = `♪ ${trackTitle}`;
+    this.elResTrack.textContent = stageNum
+      ? `Stage ${stageNum} お届け完了！ ・ ♪ ${trackTitle}`
+      : `♪ ${trackTitle}`;
     this.elResPicked.textContent = String(stats.pickedUp);
     this.elResOrders.textContent = String(stats.ordersCompleted);
     this.elResMaxCombo.textContent = String(stats.maxCombo);
@@ -443,9 +460,14 @@ export class WasuredamaUIController {
     this.elResLights.textContent = `+${stats.lightsEarned.toLocaleString('ja-JP')}`;
     this.elResSprouts.textContent = `+${stats.sproutsEarned.toLocaleString('ja-JP')}`;
 
+    const btnRetry = document.getElementById('btn-retry') as HTMLButtonElement | null;
+    if (btnRetry && stageNum) {
+      btnRetry.textContent = `💡 次の夜（Stage ${stageNum + 1}）へ`;
+    }
+
     let rank = 'B';
-    if (stats.pickedUp >= 36 || stats.ordersCompleted >= 4 || stats.maxCombo >= 26) rank = 'S';
-    else if (stats.pickedUp >= 22 || stats.ordersCompleted >= 2 || stats.maxCombo >= 14) rank = 'A';
+    if (stats.maxCombo >= 8 || stats.pickedUp >= 5) rank = 'S';
+    else if (stats.maxCombo >= 4 || stats.pickedUp >= 3) rank = 'A';
 
     this.elResRank.textContent = rank;
     this.elResRank.className = `result-rank rank-${rank.toLowerCase()}`;

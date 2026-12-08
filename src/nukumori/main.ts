@@ -147,8 +147,8 @@ async function bootstrap(): Promise<void> {
         );
       } else {
         ui.showToast(
-          '自動販売機の裏の温度番、今夜もはじまり',
-          '冷えたベンチをタップ・近づいてじんわり温めよう！♨️ / Space で湯気ウェーブ！',
+          'おんどばん温度調整盤、今夜もはじまり',
+          '4本の温度計の上半分(🔥+) / 下半分(❄️-)で適温ゾーンをキープしよう！♨️ / Space で全ベンチ57℃リセット！',
           'blue'
         );
       }
@@ -300,25 +300,26 @@ async function bootstrap(): Promise<void> {
       ui.setModelReady(true, '自販機裏の小屋の準備が整いました（軽量モード）');
     });
 
-  // Pointer tap (snap to bench) & drag steering on winter plaza
+  // Pointer tap & hold on the 4-bench thermometer console
   gameCanvas.addEventListener('pointerdown', (e: PointerEvent) => {
     if (!started || isGameFrozen() || roundComplete) return;
     audio.unlockOnGesture();
     activePointerId = e.pointerId;
     gameCanvas.setPointerCapture(e.pointerId);
     const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+    system.onPointerDown(pt.x, pt.y);
   });
 
   gameCanvas.addEventListener('pointermove', (e: PointerEvent) => {
     if (activePointerId !== e.pointerId || !started || isGameFrozen() || roundComplete) return;
     const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+    system.onPointerMove(pt.x, pt.y);
   });
 
   const releasePointer = (e: PointerEvent) => {
     if (activePointerId === e.pointerId) {
       activePointerId = null;
+      system.onPointerUp();
       try {
         gameCanvas.releasePointerCapture(e.pointerId);
       } catch {
@@ -329,11 +330,15 @@ async function bootstrap(): Promise<void> {
   gameCanvas.addEventListener('pointerup', releasePointer);
   gameCanvas.addEventListener('pointercancel', releasePointer);
 
-  const mapKeyDir = (code: string): 'up' | 'down' | 'left' | 'right' | null => {
-    if (code === 'ArrowUp' || code === 'KeyW') return 'up';
-    if (code === 'ArrowDown' || code === 'KeyS') return 'down';
-    if (code === 'ArrowLeft' || code === 'KeyA') return 'left';
-    if (code === 'ArrowRight' || code === 'KeyD') return 'right';
+  const mapBenchKey = (code: string): { idx: number; mode: 'heat' | 'vent' } | null => {
+    if (code === 'Digit1' || code === 'KeyQ') return { idx: 0, mode: 'heat' };
+    if (code === 'Digit2' || code === 'KeyW') return { idx: 1, mode: 'heat' };
+    if (code === 'Digit3' || code === 'KeyE') return { idx: 2, mode: 'heat' };
+    if (code === 'Digit4' || code === 'KeyR') return { idx: 3, mode: 'heat' };
+    if (code === 'KeyA') return { idx: 0, mode: 'vent' };
+    if (code === 'KeyS') return { idx: 1, mode: 'vent' };
+    if (code === 'KeyD') return { idx: 2, mode: 'vent' };
+    if (code === 'KeyZ') return { idx: 3, mode: 'vent' };
     return null;
   };
 
@@ -348,18 +353,18 @@ async function bootstrap(): Promise<void> {
     }
     if (isGameFrozen() || roundComplete) return;
 
-    const dir = mapKeyDir(e.code);
-    if (dir) {
+    const bk = mapBenchKey(e.code);
+    if (bk) {
       e.preventDefault();
       audio.unlockOnGesture();
-      system.setKey(dir, true);
+      system.setBenchKey(bk.idx, bk.mode, true);
       return;
     }
 
     if (!e.repeat && (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight')) {
       e.preventDefault();
       doSteamWave();
-    } else if (!e.repeat && (e.code === 'KeyE' || e.code === 'Enter')) {
+    } else if (!e.repeat && e.code === 'Enter') {
       e.preventDefault();
       audio.unlockOnGesture();
       system.deliverHotCanRack();
@@ -369,7 +374,7 @@ async function bootstrap(): Promise<void> {
       if (system.activateFever()) {
         ui.showToast(
           '♨️ POKAPOKA NIGHT 発動！',
-          '真冬の夜空が黄金の湯気雪に！全ベンチ自動保温＆ぬくもり2倍！',
+          '真冬の夜空が黄金の湯気雪に！全4温度計が自動適温57℃＆ぬくもり2倍！',
           'gold'
         );
       }
@@ -377,8 +382,8 @@ async function bootstrap(): Promise<void> {
   });
 
   window.addEventListener('keyup', (e) => {
-    const dir = mapKeyDir(e.code);
-    if (dir) system.setKey(dir, false);
+    const bk = mapBenchKey(e.code);
+    if (bk) system.setBenchKey(bk.idx, bk.mode, false);
   });
 
   document.addEventListener('visibilitychange', () => {

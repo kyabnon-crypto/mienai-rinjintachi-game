@@ -44,7 +44,7 @@
             街灯の下へ歩き出す
           </button>
           <p class="title-hint">
-            起動時に自動で横画面表示 ・ タッチドラッグ / WASD・矢印キーで歩行 ・ 💡 / Space で灯りパルス浄化 ・ 音声ON推奨
+            起動時に自動で横画面表示 ・ ドラッグ / WASD で街灯のあかりを動かし暗闇探索＆視線を避けてそっとお届け ・ 💡 / Space で全体照らし ・ 音声ON推奨
           </p>
           <div id="loading-status" class="loading-status">3Dモデルと楽曲を準備しています…</div>
           <a href="./index.html" class="portal-back-link">← 見えない隣人たち 一覧へもどる</a>
@@ -78,16 +78,16 @@
                 <strong id="hud-sprouts">0</strong>
               </div>
             </div>
-            <div class="shield-pill" title="街灯のまもり（ためらいのもや防御）">
+            <div class="shield-pill" title="希望の小瓶のまもり（視線回避）">
               <span class="shield-label">まもり</span>
               <span id="hud-shields" class="shield-marks">―</span>
             </div>
           </div>
 
           <div class="hud-top-right">
-            <div class="time-pill" title="楽曲の残り時間">
+            <div class="time-pill" title="現在のステージとお届け進捗">
               <span class="time-dot"></span>
-              <strong id="hud-time-left">1:02</strong>
+              <strong id="hud-time-left">St.1 0/2人</strong>
             </div>
             <div class="track-switcher" role="group" aria-label="楽曲バージョン切替">
               <button class="track-btn active" data-track="dreamy" type="button">
@@ -117,8 +117,8 @@
         <div class="hud-center-top">
           <div id="order-card" class="order-card" aria-label="今夜のお届け先">
             <div class="order-head">
-              <span class="order-tag">まだ必要な人へ</span>
-              <strong id="order-name" class="order-name">疲れた大人の帰り道</strong>
+              <span class="order-tag">ステージ目標</span>
+              <strong id="order-name" class="order-name">Stage 1 — 暗闇の忘れ物を探そう</strong>
             </div>
             <div id="order-slots" class="order-slots"></div>
           </div>
@@ -147,10 +147,10 @@
 
         <!-- Right-side Lamp Pulse Action Button -->
         <div class="touch-actions" aria-label="街灯アクション">
-          <button id="ctrl-pulse" class="pulse-action-btn ready" type="button" aria-label="街灯の灯りパルスでもや浄化＆引き寄せ">
+          <button id="ctrl-pulse" class="pulse-action-btn ready" type="button" aria-label="街灯のあかりで広場全体を一時的に照らす">
             <span class="pulse-icon">💡</span>
             <span class="pulse-text">灯りパルス</span>
-            <span class="pulse-sub">浄化＆回収</span>
+            <span class="pulse-sub">広場を照らす</span>
             <span class="pulse-cd-track"><span id="pulse-cd-fill" class="pulse-cd-fill"></span></span>
           </button>
         </div>
@@ -196,7 +196,7 @@
           <!-- Right: Now Playing & Hint -->
           <div class="quick-hint-panel">
             <div id="now-playing" class="now-playing">♪ ワスレダマ — Dreamy Ver.</div>
-            <div class="hint-line">ドラッグ / WASD で歩行回収 ・ 必要な人へ近づいてお届け ・ 💡 / Space で灯りパルス</div>
+            <div class="hint-line">街灯の光で忘れ物を発見 → 赤い視線を避けて後ろからそっとお届け！</div>
           </div>
         </footer>
 

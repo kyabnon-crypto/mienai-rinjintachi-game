@@ -53,20 +53,17 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  const startRound = (trackId: WasuredamaTrackId) => {
+  const startStage = (trackId: WasuredamaTrackId, advanceStage = false) => {
     roundComplete = false;
     paused = false;
     overlayPaused = false;
     activePointerId = null;
     street.setCameraMode('play');
-    system.resetSession(true);
+    system.resetSession(true, advanceStage);
     ui.showResultModal(false);
     ui.showPauseModal(false);
 
-    audio.init(trackId);
-    const info = audio.update(0, false);
-    system.resetBeatCursors(info.beatFloat);
-    ui.updateSongProgress(0, info.durationSec);
+    audio.init(trackId, true);
     ui.updateHUD(trackId);
   };
 
@@ -90,7 +87,7 @@ async function bootstrap(): Promise<void> {
     void viewport.enterLandscape().then(applyViewportResize);
   };
 
-  const finishRound = () => {
+  const finishStage = (stageNum: number) => {
     if (roundComplete) return;
     roundComplete = true;
     activePointerId = null;
@@ -98,12 +95,9 @@ async function bootstrap(): Promise<void> {
     if (gsm.state.sackFill >= gsm.getSackCapacity()) {
       system.deliverFullSack();
     }
-    audio.stopAll();
     gsm.save();
     const trackTitle = WASUREDAMA_TRACKS[gsm.state.selectedTrack].title;
-    ui.updateSongProgress(1, 0);
-    ui.showResultModal(true, trackTitle, { ...system.sessionStats });
-    audio.playDeliverSE(true);
+    ui.showResultModal(true, trackTitle, { ...system.sessionStats }, stageNum);
   };
 
   const returnToLobby = () => {
@@ -116,7 +110,7 @@ async function bootstrap(): Promise<void> {
     system.clearKeys();
     gsm.save();
     audio.stopAll();
-    system.resetSession(false);
+    system.resetSession(false, false);
     street.setCameraMode('lobby');
     ui.returnToLobby();
     void viewport.exitLandscape().then(applyViewportResize);
@@ -136,7 +130,7 @@ async function bootstrap(): Promise<void> {
       applyViewportResize();
 
       ui.enterGame();
-      startRound(gsm.state.selectedTrack);
+      startStage(gsm.state.selectedTrack, false);
 
       if (gsm.offlineEarnedLights > 0 && !shownOfflineToast) {
         shownOfflineToast = true;
@@ -147,8 +141,8 @@ async function bootstrap(): Promise<void> {
         );
       } else {
         ui.showToast(
-          '街灯の下の忘れ物係、今夜もはじまり',
-          'タッチドラッグ / 矢印キーで歩いて忘れ物を拾い、まだ必要な人のそばへそっと届けよう',
+          '街灯スポットライト探索、今夜もはじまり',
+          '街灯の光を動かして暗闇の忘れ物を発見し、赤い視線を避けて後ろからそっと届けよう！',
           'blue'
         );
       }
@@ -156,7 +150,7 @@ async function bootstrap(): Promise<void> {
 
     onRetry: () => {
       if (!started) return;
-      startRound(gsm.state.selectedTrack);
+      startStage(gsm.state.selectedTrack, true);
     },
 
     onPause: () => pauseGame(),
@@ -199,13 +193,7 @@ async function bootstrap(): Promise<void> {
       }
       gsm.state.selectedTrack = trackId;
       gsm.save();
-      roundComplete = false;
-      ui.showResultModal(false);
-      system.resetSession(true);
-      await audio.switchTrack(trackId, 0, 0.5, false);
-      const info = audio.update(0, false);
-      system.resetBeatCursors(info.beatFloat);
-      ui.updateSongProgress(0, info.durationSec);
+      await audio.switchTrack(trackId, 0, 0.5, true);
       ui.updateHUD(trackId);
       ui.showToast('楽曲を切り替えました', WASUREDAMA_TRACKS[trackId].title, 'blue');
     },
@@ -274,8 +262,8 @@ async function bootstrap(): Promise<void> {
     onComboChange: (combo, mult) => ui.updateCombo(combo, mult),
     onStateDirty: () => ui.updateHUD(audio.currentTrackId),
     onOrderChange: (order, filled, ready) => ui.updateOrder(order, filled, ready),
-    onDelivered: (title, message, sproutsEarned) => {
-      ui.showToast(`🌱 ${title} お届け完了！ +${sproutsEarned} 思い出の芽`, message, 'gold');
+    onOrderCompleted: (title, message, sproutsEarned) => {
+      ui.showToast(`🌱 ${title} +${sproutsEarned} 思い出の芽`, message, 'gold');
       checkStoryUnlock();
     },
     onFeverChange: (active, pct, rem) => {
@@ -284,6 +272,9 @@ async function bootstrap(): Promise<void> {
     },
     onShieldChange: (shields) => ui.updateShields(shields),
     onPulseCooldownChange: (pct, ready) => ui.updatePulseCooldown(pct, ready),
+    onStageProgress: (stageNum, delivered, total, holdingCount) =>
+      ui.updateStageProgress(stageNum, delivered, total, holdingCount),
+    onStageComplete: (stageNum) => finishStage(stageNum),
   });
 
   applyViewportResize();
@@ -296,7 +287,7 @@ async function bootstrap(): Promise<void> {
       ui.setModelReady(true, '街灯の下の広場の準備が整いました（軽量モード）');
     });
 
-  // Pointer drag / tap steering on cobblestones
+  // Pointer drag / tap to move the streetlamp spotlight
   gameCanvas.addEventListener('pointerdown', (e: PointerEvent) => {
     if (!started || isGameFrozen() || roundComplete) return;
     audio.unlockOnGesture();
@@ -315,6 +306,7 @@ async function bootstrap(): Promise<void> {
   const releasePointer = (e: PointerEvent) => {
     if (activePointerId === e.pointerId) {
       activePointerId = null;
+      system.releasePointer();
       try {
         gameCanvas.releasePointerCapture(e.pointerId);
       } catch {
@@ -364,7 +356,7 @@ async function bootstrap(): Promise<void> {
       e.preventDefault();
       audio.unlockOnGesture();
       if (system.activateFever()) {
-        ui.showToast('✨ STARLIT STREET 発動！', '街灯と吊り電球が満天の星明かりに！全もやが星灯り玉へ＆2倍！', 'gold');
+        ui.showToast('✨ STARLIT STREET 発動！', '広場全体が満天の星明かりに！完全ステルス＆お届け2倍！', 'gold');
       }
     }
   });
@@ -405,18 +397,11 @@ async function bootstrap(): Promise<void> {
     const active = started && !roundComplete;
     if (active) {
       ui.updateBeatDots(beatInfo.beatIndex);
-      if (!system.isFever) {
-        ui.updateSongProgress(beatInfo.progress, beatInfo.remainingSec);
-      }
 
       autoSaveTimer += dt;
       if (autoSaveTimer >= 12) {
         autoSaveTimer = 0;
         gsm.save();
-      }
-
-      if (beatInfo.ended && !system.isFever) {
-        finishRound();
       }
     }
 
