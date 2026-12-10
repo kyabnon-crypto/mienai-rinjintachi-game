@@ -304,20 +304,18 @@ async function bootstrap(): Promise<void> {
       ui.setModelReady(true, '夜の公園の準備が整いました（軽量モード）');
     });
 
-  // Pointer tap & drag steering on the moonlit park clearing
+  // Pointer tap to count 3D sky memories or pump the pendulum swing at its apex
   gameCanvas.addEventListener('pointerdown', (e: PointerEvent) => {
     if (!started || isGameFrozen() || roundComplete) return;
     audio.unlockOnGesture();
     activePointerId = e.pointerId;
     gameCanvas.setPointerCapture(e.pointerId);
     const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+    system.onPointerDown(pt.x, pt.y);
   });
 
-  gameCanvas.addEventListener('pointermove', (e: PointerEvent) => {
-    if (activePointerId !== e.pointerId || !started || isGameFrozen() || roundComplete) return;
-    const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+  gameCanvas.addEventListener('pointermove', (_e: PointerEvent) => {
+    // Tap-based counting & swing rhythm
   });
 
   const releasePointer = (e: PointerEvent) => {

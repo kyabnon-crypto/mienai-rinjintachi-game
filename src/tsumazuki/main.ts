@@ -301,25 +301,26 @@ async function bootstrap(): Promise<void> {
       ui.setModelReady(true, '階段の踊り場の準備が整いました（軽量モード）');
     });
 
-  // Pointer tap & drag steering on the sunlit landing
+  // Pointer tap & swipe to catch 3D falling items, hold empty space for Time Slow
   gameCanvas.addEventListener('pointerdown', (e: PointerEvent) => {
     if (!started || isGameFrozen() || roundComplete) return;
     audio.unlockOnGesture();
     activePointerId = e.pointerId;
     gameCanvas.setPointerCapture(e.pointerId);
     const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+    system.onPointerDown(pt.x, pt.y);
   });
 
   gameCanvas.addEventListener('pointermove', (e: PointerEvent) => {
     if (activePointerId !== e.pointerId || !started || isGameFrozen() || roundComplete) return;
     const pt = viewport.clientToVirtual(e.clientX, e.clientY);
-    system.setPointerTarget(pt.x, pt.y);
+    system.onPointerMove(pt.x, pt.y);
   });
 
   const releasePointer = (e: PointerEvent) => {
     if (activePointerId === e.pointerId) {
       activePointerId = null;
+      system.onPointerUp();
       try {
         gameCanvas.releasePointerCapture(e.pointerId);
       } catch {
