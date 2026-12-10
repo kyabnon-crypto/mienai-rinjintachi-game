@@ -585,16 +585,16 @@ export class WarmthSystem {
       if (b.frostWarning > 0) {
         const blink = 0.5 + 0.5 * Math.sin(elapsed * 14);
         ctx.fillStyle = `rgba(140, 216, 255, ${blink.toFixed(2)})`;
-        ctx.fillText('❄️ 北風まもなく!', p.x, y + 28);
+        ctx.fillText('❄️ さむくなるよ!', p.x, y + 28);
       } else if (b.frostTimer > 0) {
         ctx.fillStyle = '#9ce0ff';
-        ctx.fillText('❄️ 北風! 上タップ🔥', p.x, y + 28);
+        ctx.fillText('❄️ さむい! うえ🔥', p.x, y + 28);
       } else if (isHot) {
         ctx.fillStyle = '#ff9280';
-        ctx.fillText('♨️ 熱すぎ! 下タップ❄️', p.x, y + 28);
+        ctx.fillText('♨️ あつい! した❄️', p.x, y + 28);
       } else if (inOptimal) {
         ctx.fillStyle = '#ffe494';
-        ctx.fillText(`✨ 適温 ${Math.round(b.temp)}℃`, p.x, y + 28);
+        ctx.fillText(`✨ ぽかぽか ${Math.round(b.temp)}℃`, p.x, y + 28);
       } else {
         ctx.fillStyle = '#c4d8f2';
         ctx.fillText(`${Math.round(b.temp)}℃`, p.x, y + 28);

@@ -492,18 +492,18 @@ export class LetterSystem {
           this.sealAndSendLetter(l, Math.max(2, this.linkedIds.length));
         } else if (this.linkedIds.length >= 2) {
           this.callbacks.onFloatingText(
-            `🪶 ${this.linkedIds.length}通 一筆つなぎ！`,
+            `🪶 ${this.linkedIds.length}つ つないだよ！`,
             proj.x,
             proj.y - 24,
             '#ffe694'
           );
         } else {
           this.callbacks.onFloatingText(
-            'ぴんっと伸びた！',
+            'ぴんっとのびた！',
             proj.x,
             proj.y - 22,
             '#ffe8aa',
-            'タップで封蝋 / 続けてなぞって一斉お届け'
+            'タップでとどける！ つづけてなぞってもOK'
           );
         }
       } else if (l.state === 'ready_seal' && isInitialTap && !this.linkedIds.includes(l.id)) {
@@ -565,7 +565,7 @@ export class LetterSystem {
       alpha: 0.9,
     });
     this.callbacks.onFloatingText(
-      chainCount >= 2 ? `✨ ${chainCount}連封蝋！ +${gain}` : `💌 封蝋お届け！ +${gain}`,
+      chainCount >= 2 ? `✨ ${chainCount}つまとめてとどけた！ +${gain}` : `💌 とどけたよ！ +${gain}`,
       proj.x,
       proj.y - 20,
       chainCount >= 2 ? '#ffe68c' : '#ff9e94',
@@ -820,10 +820,13 @@ export class LetterSystem {
       ctx.setLineDash([6, 6]);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = '#fff5de';
-      ctx.font = '700 12px "Zen Maru Gothic", sans-serif';
+      ctx.font = '700 13.5px "Zen Maru Gothic", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('タップで封蝋！', p.x, p.y - 48);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(18, 12, 24, 0.85)';
+      ctx.strokeText('タップでとどける！', p.x, p.y - 48);
+      ctx.fillStyle = '#fff5de';
+      ctx.fillText('タップでとどける！', p.x, p.y - 48);
       ctx.restore();
     }
 

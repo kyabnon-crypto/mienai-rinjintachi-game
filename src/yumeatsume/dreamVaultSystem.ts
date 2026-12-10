@@ -951,16 +951,17 @@ export class DreamVaultSystem {
         this.fxHeight
       );
       ctx.shadowBlur = 0;
-      ctx.fillStyle = this.linkedJars.length >= 3 ? '#ffe896' : '#d6e4ff';
       ctx.font = '700 15px "Zen Maru Gothic", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(
+      const linkLabel =
         this.linkedJars.length >= 3
-          ? `✨ ${this.linkedJars.length}本リンク！ 離しておかえり！`
-          : `${this.linkedJars.length} / 3本`,
-        lastP.x,
-        lastP.y - 46
-      );
+          ? `✨ ${this.linkedJars.length}こリンク！ はなしておかえり！`
+          : `${this.linkedJars.length} / 3こ`;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(10, 14, 28, 0.88)';
+      ctx.strokeText(linkLabel, lastP.x, lastP.y - 46);
+      ctx.fillStyle = this.linkedJars.length >= 3 ? '#ffe896' : '#d6e4ff';
+      ctx.fillText(linkLabel, lastP.x, lastP.y - 46);
       ctx.restore();
     }
 
