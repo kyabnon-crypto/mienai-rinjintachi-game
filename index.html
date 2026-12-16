@@ -2,316 +2,183 @@
 <html lang="ja">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#080c1a" />
-    <link rel="manifest" href="./manifest.json" />
     <meta
-      name="description"
-      content="見えない隣人たち — 常世町の隣人たちと音楽・3D空間で遊ぶプレイアブルゲームコレクション（ススノミ・カゲミチ・トキツギ・ワスレダマ・ヌクモリ・ヘンジロウ・ツマヅキ・カゾエル・トメルン・ホシハコビ・ユメアツメ・ナミダビン・アシタヨビ 全13話収録）"
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <title>見えない隣人たち — 常世町プレイアブル作品集</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@500;700&family=Zen+Maru+Gothic:wght@500;700;900&display=swap"
-      rel="stylesheet"
-    />
+    <title>見えない隣人たち — 常世町クラフト</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2321180d'/><text x='16' y='23' font-size='18' text-anchor='middle' fill='%23ffd479'>✦</text></svg>" />
+    <link rel="manifest" href="./manifest.json" />
   </head>
   <body>
-    <canvas id="sky-canvas" aria-hidden="true"></canvas>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
 
-    <main class="portal-shell">
-      <header class="portal-header">
-        <p class="portal-eyebrow">MIENAI RINJINTACHI — TOKOYO-CHO</p>
-        <h1 class="portal-title">見えない隣人たち</h1>
-        <p class="portal-lead">
-          だれも気づかない夜のかたすみで、そっと働くふしぎな隣人たち。<br />
-          音楽と3D空間でめぐる、常世町のプレイアブル作品集。
-        </p>
+      <!-- クロスヘア -->
+      <div id="crosshair" aria-hidden="true"></div>
+
+      <!-- 上部HUDバー -->
+      <header id="top-hud">
+        <div class="hud-left-stack">
+          <div class="stage-badge" id="stage-badge" title="クリックでステージ移動">
+            <span class="stage-num" id="hud-stage-num">01</span>
+            <div class="stage-meta">
+              <div class="stage-title" id="hud-stage-title">換気口の奥の台所</div>
+              <div class="stage-sub" id="hud-stage-sub">ススノミの世界</div>
+            </div>
+            <span class="badge-arrow">▼</span>
+          </div>
+
+          <!-- サバイバル：ぬくもりゲージ & 常世の星 -->
+          <div class="status-strip" id="status-strip">
+            <div class="warmth-box" title="ぬくもり（NPCや灯りのそば・スープで回復）">
+              <span class="warmth-label">♥ ぬくもり</span>
+              <div class="warmth-bar-bg">
+                <div class="warmth-bar-fill" id="hud-warmth-fill" style="width: 100%"></div>
+              </div>
+              <span class="warmth-val" id="hud-warmth-val">100</span>
+            </div>
+            <div class="star-pill" title="クエストやイベントで集めた常世の星">
+              ★ <span id="hud-star-points">0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-center-stack">
+          <button class="quest-pill" id="quest-pill" title="クリックでクエスト一覧を開く">
+            <span class="quest-icon">✦</span>
+            <span id="hud-quest-text">記憶のオーブを見つけよう (0/5)</span>
+          </button>
+          <div class="event-banner hidden" id="event-banner">
+            <span id="event-banner-text">🌠 流れ星シャワー発生中！</span>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <button class="hud-btn" id="btn-mode" title="探索(サバイバル) / 創造モード切替 (M)">
+            <span id="hud-mode-label">サバイバル</span>
+          </button>
+          <button class="hud-btn" id="btn-craft" title="クラフト画面を開く (C)">⚒ クラフト</button>
+          <button class="hud-btn" id="btn-camera" title="視点切替 TPS/FPS (V)">
+            <span id="hud-cam-label">三人称</span>
+          </button>
+          <button class="hud-btn" id="btn-bgm" title="BGM ON/OFF">
+            <span id="hud-bgm-label">♪ BGM</span>
+          </button>
+          <button class="hud-btn" id="btn-photo" title="フォトモード (P)">📷</button>
+          <button class="hud-btn accent" id="btn-menu" title="メニュー (E)">メニュー</button>
+        </div>
       </header>
 
-      <section class="games-grid" aria-label="プレイ可能な作品">
-        <!-- 13. Ashitayobi -->
-        <article class="game-card card-ashitayobi">
-          <div class="card-visual">
-            <img src="./assets/images/ashitayobi_main.jpg" alt="アシタヨビ — 東門の朝焼け配達人" />
-            <span class="episode-tag">第十三話 ・ NEW</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 東門の「朝焼け配達所」・朝焼け集め＆窓辺へ明日を届けるアクション</p>
-            <h2 class="card-title">東門の朝焼け配達人</h2>
-            <p class="card-char">朝焼け配達人 アシタヨビ</p>
-            <p class="card-desc">
-              夜と朝のあいだに静かに開く常世町の東門で、勇気のオレンジ色・やさしい桃色・もっと明るい金色の朝焼けを小瓶につめ、病院の男の子や眠る町の窓辺へ新しい「明日」を届けよう。
-            </p>
-            <div class="card-progress" id="prog-ashitayobi">初回の朝焼け配達を待っています</div>
-            <a class="play-link play-ashitayobi" href="./ashitayobi.html">
-              東門の朝焼け配達所へ入る →
-            </a>
-          </div>
-        </article>
-
-        <!-- 11. Yumeatsume -->
-        <article class="game-card card-yumeatsume">
-          <div class="card-visual">
-            <img src="./assets/images/yumeatsume_main.jpg" alt="ユメアツメ — 夢の保管庫のガラス瓶" />
-            <span class="episode-tag">第十一話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D ガラス温室・夢ガラス瓶の色合わせ＆ふた開け連鎖パズル</p>
-            <h2 class="card-title">夢の保管庫のガラス瓶</h2>
-            <p class="card-char">夢の保管庫の管理人 ユメアツメ</p>
-            <p class="card-desc">
-              常世町の西の丘に灯るガラス温室の保管棚で、同じ夢のガラス瓶を3つ以上並べて「おかえり」とふたを開け、連鎖の光と綿菓子スペシャル瓶で夜空へ夢を届けよう。
-            </p>
-            <div class="card-progress" id="prog-yumeatsume">初回の夢集めを待っています</div>
-            <a class="play-link play-yumeatsume" href="./yumeatsume.html">
-              夜の丘の夢の保管庫へ入る →
-            </a>
-          </div>
-        </article>
-
-        <!-- 10. Hoshihakobi -->
-        <article class="game-card card-hoshihakobi">
-          <div class="card-visual">
-            <img src="./assets/images/hoshihakobi_main.jpg" alt="ホシハコビ — 屋根の上の星運び" />
-            <span class="episode-tag">第十話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 屋根裏の星の仕分け工房＆星空テラス・星運びアクション</p>
-            <h2 class="card-title">屋根の上の星運び</h2>
-            <p class="card-char">屋根の上の星運び ホシハコビ</p>
-            <p class="card-desc">
-              眠った町の屋根の上、天窓から星明かりが差し込む工房で星明かりの杖をそっと振り、星座の位置を動かして流れ星や誰かの願いを空へ届けよう。
-            </p>
-            <div class="card-progress" id="prog-hoshihakobi">初回の星運びを待っています</div>
-            <a class="play-link play-hoshihakobi" href="./hoshihakobi.html">
-              屋根裏の星工房へ入る →
-            </a>
-          </div>
-        </article>
-
-        <!-- 09. Tomerun -->
-        <article class="game-card card-tomerun">
-          <div class="card-visual">
-            <img src="./assets/images/tomerun_main.jpg" alt="トメルン — 冷蔵庫の奥の時間保存士" />
-            <span class="episode-tag">第九話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 冷蔵庫の奥の秘密の棚・砂時計バルブ＆時間保存</p>
-            <h2 class="card-title">冷蔵庫の奥の砂時計</h2>
-            <p class="card-char">冷蔵庫の奥の時間保存士 トメルン</p>
-            <p class="card-desc">
-              夜の冷蔵庫の奥にある“もうひとつの棚”で、真鍮のバルブをそっと回して時間を止め、終わってほしくない食卓やもう少しだけ一緒にいたい夜を瓶に守ろう。
-            </p>
-            <div class="card-progress" id="prog-tomerun">初回の時間保存を待っています</div>
-            <a class="play-link play-tomerun" href="./tomerun.html">
-              冷蔵庫の奥の棚をのぞく →
-            </a>
-          </div>
-        </article>
-
-        <!-- 08. Kazoeru -->
-        <article class="game-card card-kazoeru">
-          <div class="card-visual">
-            <img src="./assets/images/kazoeru_main.jpg" alt="カゾエル — 公園のブランコの数え役" />
-            <span class="episode-tag">第八話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 夜の公園・ブランコ振り子リズム＆3D記憶カウント</p>
-            <h2 class="card-title">ブランコの数えノート</h2>
-            <p class="card-char">公園のブランコの数え役 カゾエル</p>
-            <p class="card-desc">
-              三日月と街灯の夜の公園で、空を漂う3Dの記憶灯りをタップして「正」の字を刻み、揺れるブランコの最高点リズムに合わせて大きく漕ぎ出そう。
-            </p>
-            <div class="card-progress" id="prog-kazoeru">初回の数えものを待っています</div>
-            <a class="play-link play-kazoeru" href="./kazoeru.html">
-              夜の公園で数えノートを開く →
-            </a>
-          </div>
-        </article>
-
-        <!-- 07. Tsumazuki -->
-        <article class="game-card card-tsumazuki">
-          <div class="card-visual">
-            <img src="./assets/images/tsumazuki_main.jpg" alt="ツマヅキ — 階段の踊り場の見張り番" />
-            <span class="episode-tag">第七話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 朝の階段踊り場・スローモーション瞬間キャッチ救出</p>
-            <h2 class="card-title">踊り場のひと秒</h2>
-            <p class="card-char">階段の踊り場の見張り番 ツマヅキ</p>
-            <p class="card-desc">
-              朝の光が差す階段の踊り場で、上から落ちてくる3Dの落とし物を「ほんのひと秒」のスローモーションでゆっくりにし、床に落ちるギリギリで鮮やかにキャッチしよう。
-            </p>
-            <div class="card-progress" id="prog-tsumazuki">初回の見張りを待っています</div>
-            <a class="play-link play-tsumazuki" href="./tsumazuki.html">
-              階段の踊り場を見守る →
-            </a>
-          </div>
-        </article>
-
-        <!-- 06. Henjiro -->
-        <article class="game-card card-henjiro">
-          <div class="card-visual">
-            <img src="./assets/images/henjiro_main.jpg" alt="ヘンジロウ — ポストの中の返事書き" />
-            <span class="episode-tag">第六話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 赤いポストの書斎・シワ伸ばし＆一筆なぞり＆封蝋クラフト</p>
-            <h2 class="card-title">ポストの中の返事書き</h2>
-            <p class="card-char">赤いポストの返事書き ヘンジロウ</p>
-            <p class="card-desc">
-              月あかりが差し込む赤いポストの書斎で、くしゃくしゃの手紙を①スワイプで伸ばし、②羽ペンで一筆なぞって返事を綴り、③赤い封蝋を長押し封印して誰かの心へ届けよう。
-            </p>
-            <div class="card-progress" id="prog-henjiro">初回の返事書きを待っています</div>
-            <a class="play-link play-henjiro" href="./henjiro.html">
-              赤いポストの扉をあける →
-            </a>
-          </div>
-        </article>
-
-        <!-- 05. Nukumori -->
-        <article class="game-card card-nukumori">
-          <div class="card-visual">
-            <img src="./assets/images/nukumori_main.jpg" alt="ヌクモリ — 自動販売機の裏の温度番" />
-            <span class="episode-tag">第五話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 真冬の自販機裏・4本温度計＆蒸気バルブ計器マネジメント</p>
-            <h2 class="card-title">自販機裏のぬくもり番</h2>
-            <p class="card-char">自動販売機の裏の温度番 ヌクモリ</p>
-            <p class="card-desc">
-              真冬の自販機裏の温度調整盤で、4つのベンチに繋がる水銀温度計を見ながら🔥加熱と❄️蒸気抜きを調整し、北風や熱すぎを防いで適温ゾーンを保ち続けよう。
-            </p>
-            <div class="card-progress" id="prog-nukumori">初回の見回りを待っています</div>
-            <a class="play-link play-nukumori" href="./nukumori.html">
-              自販機の裏からのぞく →
-            </a>
-          </div>
-        </article>
-
-        <!-- 04. Wasuredama -->
-        <article class="game-card card-wasuredama">
-          <div class="card-visual">
-            <img src="./assets/images/wasuredama_main.jpg" alt="ワスレダマ — 街灯の下の忘れ物係" />
-            <span class="episode-tag">第四話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 夜の街角・街灯スポットライト探索＆ステルスお届け</p>
-            <h2 class="card-title">街灯の下のわすれ玉</h2>
-            <p class="card-char">街灯の下の忘れ物係 ワスレダマ</p>
-            <p class="card-desc">
-              暗闇の住宅街で街灯のあかりや水たまりの反射を動かして隠れた忘れ物を見つけ出し、通りすがりの人の視線を避けて後ろからそっと足元へ届けよう。
-            </p>
-            <div class="card-progress" id="prog-wasuredama">初回のお届けを待っています</div>
-            <a class="play-link play-wasuredama" href="./wasuredama.html">
-              街灯の下へ歩き出す →
-            </a>
-          </div>
-        </article>
-
-        <!-- 03. Tokitsugi -->
-        <article class="game-card card-tokitsugi">
-          <div class="card-visual">
-            <img src="./assets/images/tokitsugi_main.jpg" alt="トキツギ — 押し入れの奥の時間職人" />
-            <span class="episode-tag">第三話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 押し入れ時計工房・懐中時計リズム修繕</p>
-            <h2 class="card-title">時繋ぎの懐中時計</h2>
-            <p class="card-char">押し入れの奥の時間職人 トキツギ</p>
-            <p class="card-desc">
-              押し入れの奥の小さな時計工房で、回る光の針に合わせて時間の欠片を金色の糸で縫い直し、割れた思い出やすれ違った瞬間をそっと繋ぎ直そう。
-            </p>
-            <div class="card-progress" id="prog-tokitsugi">初回の修繕を待っています</div>
-            <a class="play-link play-tokitsugi" href="./tokitsugi.html">
-              押し入れの隙間をのぞく →
-            </a>
-          </div>
-        </article>
-
-        <!-- 01. Susunomi -->
-        <article class="game-card card-susunomi">
-          <div class="card-visual">
-            <img src="./assets/images/susunomi_main.jpg" alt="ススノミ — 換気口の奥の料理人" />
-            <span class="episode-tag">第一話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 換気口キッチン・香りキャッチ＆記憶調理</p>
-            <h2 class="card-title">記憶の香り鍋</h2>
-            <p class="card-char">換気口の奥の料理人 ススノミ</p>
-            <p class="card-desc">
-              換気口の奥の小さな台所で、焼き魚・カレー・パンの光の匂いを銅鍋で受け止め、木べらでことこと「記憶の味」を煮込むクッキングアクション。
-            </p>
-            <div class="card-progress" id="prog-susunomi">初回の仕込みを待っています</div>
-            <a class="play-link play-susunomi" href="./susunomi.html">
-              換気口の台所へ入る →
-            </a>
-          </div>
-        </article>
-
-        <!-- 02. Kagemichi -->
-        <article class="game-card card-kagemichi">
-          <div class="card-visual">
-            <img src="./assets/images/kagemichi_main.jpg" alt="カゲミチ — 電車の終点に立つ案内人" />
-            <span class="episode-tag">第二話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 夜行ホーム・ランタンランナー</p>
-            <h2 class="card-title">終電のランタン</h2>
-            <p class="card-char">電車の終点に立つ案内人 カゲミチ</p>
-            <p class="card-desc">
-              終電後の「おわりの駅」を駆け抜け、帰れなかった想いをランタンに集めて夢行き終電列車へ届けよう。公式3アレンジ楽曲＆詰め所育成を搭載。
-            </p>
-            <div class="card-progress" id="prog-kagemichi">初回の夜を待っています</div>
-            <a class="play-link play-kagemichi" href="./kagemichi.html">
-              終電のホームへ出る →
-            </a>
-          </div>
-        </article>
-
-        <!-- 12. Namidabin -->
-        <article class="game-card card-namidabin">
-          <div class="card-visual">
-            <img src="./assets/images/namidabin_main.jpg" alt="ナミダビン — 涙瓶職人" />
-            <span class="episode-tag">第十二話</span>
-          </div>
-          <div class="card-body">
-            <p class="card-genre">3D 箱庭リズム＆宝石クラフト</p>
-            <h2 class="card-title">涙蔵のオルゴール</h2>
-            <p class="card-char">涙瓶職人 ナミダビン</p>
-            <p class="card-desc">
-              常世町の地下にある青い光の蔵で、音楽のビートに合わせて5色の涙の結晶を集め、中央台座で宝石へと磨き上げる3Dリズム＆ディオラマ。
-            </p>
-            <div class="card-progress" id="prog-namidabin">初回の夜を待っています</div>
-            <a class="play-link play-namidabin" href="./namidabin.html">
-              涙蔵の扉をあける →
-            </a>
-          </div>
-        </article>
-      </section>
-
-      <section class="neighbors-strip" aria-label="常世町の隣人たち">
-        <p class="strip-label">常世町の13人の隣人たち</p>
-        <div class="neighbor-chips">
-          <a class="chip playable" href="./susunomi.html">01 ススノミ</a>
-          <a class="chip playable" href="./kagemichi.html">02 カゲミチ</a>
-          <a class="chip playable" href="./tokitsugi.html">03 トキツギ</a>
-          <a class="chip playable" href="./wasuredama.html">04 ワスレダマ</a>
-          <a class="chip playable" href="./nukumori.html">05 ヌクモリ</a>
-          <a class="chip playable" href="./henjiro.html">06 ヘンジロウ</a>
-          <a class="chip playable" href="./tsumazuki.html">07 ツマヅキ</a>
-          <a class="chip playable" href="./kazoeru.html">08 カゾエル</a>
-          <a class="chip playable" href="./tomerun.html">09 トメルン</a>
-          <a class="chip playable" href="./hoshihakobi.html">10 ホシハコビ</a>
-          <a class="chip playable" href="./yumeatsume.html">11 ユメアツメ</a>
-          <a class="chip playable" href="./namidabin.html">12 ナミダビン</a>
-          <a class="chip playable" href="./ashitayobi.html">13 アシタヨビ</a>
+      <!-- 右上ミニ操作ガイド & 座標 -->
+      <aside id="mini-help">
+        <div id="hud-coords">X:48 Y:6 Z:55</div>
+        <div class="help-lines">
+          <div><kbd>WASD</kbd> 移動 / <kbd>Space</kbd> 跳ぶ</div>
+          <div><kbd>左クリック</kbd> 掘る / <kbd>右クリック</kbd> 置く</div>
+          <div><kbd>F</kbd> 隣人と話す / <kbd>C</kbd> クラフト / <kbd>E</kbd> メニュー</div>
+          <div><kbd>M</kbd> サバイバル⇔創造 / <kbd>V</kbd> 視点</div>
         </div>
-      </section>
-    </main>
+      </aside>
 
-    <script type="module" src="/src/portal.ts"></script>
+      <!-- NPC会話プロンプト（近づくと表示） -->
+      <button id="npc-prompt" class="hidden">
+        <span class="prompt-key">F</span>
+        <span id="npc-prompt-text">ススノミと話す</span>
+      </button>
+
+      <!-- NPC会話ダイアログ -->
+      <div id="npc-dialogue" class="hidden">
+        <div class="dialogue-card">
+          <img id="dlg-avatar" src="" alt="" />
+          <div class="dialogue-content">
+            <div class="dialogue-head">
+              <strong id="dlg-name">ススノミ</strong>
+              <span id="dlg-role" class="dlg-role">この世界の主</span>
+            </div>
+            <p id="dlg-text"></p>
+            <div class="dialogue-actions">
+              <button class="hud-btn accent" id="dlg-gift-btn">🎁 おすそ分けをもらう</button>
+              <button class="hud-btn" id="dlg-next-btn">つぎの話</button>
+              <button class="hud-btn" id="dlg-close-btn">またね</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- トースト通知 -->
+      <div id="toast" class="hidden"></div>
+
+      <!-- 下部ホットバー -->
+      <footer id="bottom-hud">
+        <div id="selected-block-name">あたたかレンガ</div>
+        <div id="hotbar" role="toolbar" aria-label="ブロックホットバー"></div>
+      </footer>
+
+      <!-- モバイル用タッチ操作オーバーレイ -->
+      <div id="mobile-controls" class="hidden">
+        <div id="joystick-zone">
+          <div id="joystick-base">
+            <div id="joystick-knob"></div>
+          </div>
+        </div>
+        <div id="mobile-action-pad">
+          <button class="mob-btn" id="mob-btn-jump">跳ぶ</button>
+          <button class="mob-btn" id="mob-btn-fly">飛行</button>
+          <button class="mob-btn action-break" id="mob-btn-break">掘る</button>
+          <button class="mob-btn action-place" id="mob-btn-place">置く</button>
+        </div>
+      </div>
+
+      <!-- フォトモード復帰ボタン -->
+      <button id="btn-exit-photo" class="hidden">フォトモード終了 (P)</button>
+
+      <!-- タイトル／スタートオーバーレイ -->
+      <div id="start-overlay">
+        <div class="start-card">
+          <div class="start-eyebrow">MIENAI RINJINTACHI — 3D VOXEL SANDBOX</div>
+          <h1 class="start-title">見えない隣人たち<br /><span>常世町クラフト</span></h1>
+          <p class="start-desc">
+            広大な全13ステージの3Dボクセル空間を探索し、隣人たちと出会い、<br />
+            素材を集めてクラフト＆建築しよう。流れ星や黄金のときのイベントも発生！
+          </p>
+          <div class="start-buttons">
+            <button class="primary-btn" id="btn-start-play">常世町へ入る (♪ BGM ON)</button>
+            <button class="secondary-btn" id="btn-start-stages">13のステージを見る</button>
+          </div>
+          <div class="start-note">
+            PC：クリックで視点操作（ESCで解除） / Fで隣人と会話 / Cでクラフト / Mで創造モード切替
+          </div>
+        </div>
+      </div>
+
+      <!-- 統合メニューモーダル -->
+      <div id="modal-overlay" class="hidden">
+        <div class="modal-panel">
+          <div class="modal-header">
+            <div class="modal-tabs" role="tablist">
+              <button class="tab-btn active" data-tab="stages">13のステージ</button>
+              <button class="tab-btn" data-tab="quests">クエスト</button>
+              <button class="tab-btn" data-tab="craft">クラフト</button>
+              <button class="tab-btn" data-tab="blocks">ブロック一覧</button>
+              <button class="tab-btn" data-tab="characters">操作キャラ</button>
+              <button class="tab-btn" data-tab="settings">音楽・イベント</button>
+            </div>
+            <button class="modal-close" id="btn-modal-close" aria-label="閉じる">✕</button>
+          </div>
+
+          <div class="modal-body">
+            <section class="tab-pane active" id="tab-stages"></section>
+            <section class="tab-pane" id="tab-quests"></section>
+            <section class="tab-pane" id="tab-craft"></section>
+            <section class="tab-pane" id="tab-blocks"></section>
+            <section class="tab-pane" id="tab-characters"></section>
+            <section class="tab-pane" id="tab-settings"></section>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

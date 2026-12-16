@@ -1,8 +1,8 @@
 {
-  "name": "mienai-rinjintachi-namidabin",
+  "name": "mienai-rinjintachi-craft",
   "private": true,
-  "version": "0.1.0",
-  "description": "見えない隣人たち — 涙蔵のオルゴール 〜ナミダビン〜 (3D WebGL Rhythm & Diorama Prototype)",
+  "version": "1.0.0",
+  "description": "見えない隣人たち — 常世町クラフト (13 Stages 3D Voxel Exploration & Creation)",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
