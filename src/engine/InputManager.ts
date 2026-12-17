@@ -304,15 +304,40 @@ export class InputManager {
     this.canvas.addEventListener('touchend', endLook, { passive: true });
     this.canvas.addEventListener('touchcancel', endLook, { passive: true });
 
-    // アクションボタン
+    // アクションボタン（跳ぶ/上昇・下降の長押し対応）
     const btnJump = document.getElementById('mob-btn-jump');
-    btnJump?.addEventListener('touchstart', (e) => {
-      e.preventDefault();
-      this.mobJump = true;
-    });
-    btnJump?.addEventListener('touchend', () => {
-      this.mobJump = false;
-    });
+    if (btnJump) {
+      const startJump = (e: Event) => {
+        e.preventDefault();
+        this.mobJump = true;
+      };
+      const stopJump = () => {
+        this.mobJump = false;
+      };
+      btnJump.addEventListener('touchstart', startJump, { passive: false });
+      btnJump.addEventListener('touchend', stopJump);
+      btnJump.addEventListener('touchcancel', stopJump);
+      btnJump.addEventListener('pointerdown', startJump);
+      btnJump.addEventListener('pointerup', stopJump);
+      btnJump.addEventListener('pointerleave', stopJump);
+    }
+
+    const btnDescend = document.getElementById('mob-btn-descend');
+    if (btnDescend) {
+      const startDesc = (e: Event) => {
+        e.preventDefault();
+        this.mobDescend = true;
+      };
+      const stopDesc = () => {
+        this.mobDescend = false;
+      };
+      btnDescend.addEventListener('touchstart', startDesc, { passive: false });
+      btnDescend.addEventListener('touchend', stopDesc);
+      btnDescend.addEventListener('touchcancel', stopDesc);
+      btnDescend.addEventListener('pointerdown', startDesc);
+      btnDescend.addEventListener('pointerup', stopDesc);
+      btnDescend.addEventListener('pointerleave', stopDesc);
+    }
 
     const btnFly = document.getElementById('mob-btn-fly');
     btnFly?.addEventListener('click', () => this.callbacks.onToggleFly());

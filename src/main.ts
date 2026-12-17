@@ -218,6 +218,7 @@ class TokoyoCraftApp {
 
     this.physics.spawnAt(stage.spawn[0], stage.spawn[1], stage.spawn[2]);
     this.physics.flying = false;
+    this.updateFlyUI();
     this.input.yaw = 0;
     this.input.pitch = -0.14;
     this.closeDialogue();
@@ -484,13 +485,41 @@ class TokoyoCraftApp {
     }, 450);
   }
 
+  private updateFlyUI(): void {
+    const flying = this.physics.flying;
+    document.body.classList.toggle('is-flying', flying);
+    const descBtn = document.getElementById('mob-btn-descend');
+    if (descBtn) descBtn.classList.toggle('hidden', !flying);
+    const jumpBtn = document.getElementById('mob-btn-jump');
+    if (jumpBtn) jumpBtn.textContent = flying ? '上昇 ▲' : '跳ぶ';
+    const flyBtn = document.getElementById('mob-btn-fly');
+    if (flyBtn) flyBtn.textContent = flying ? '飛行 ON' : '飛行';
+  }
+
+  private returnToTop(): void {
+    this.closeModal();
+    this.closeDialogue();
+    if (this.photoMode) this.togglePhotoMode();
+    this.input.exitPointerLock();
+    this.input.clearKeys();
+    this.started = false;
+    const playBtn = document.getElementById('btn-start-play');
+    if (playBtn) playBtn.textContent = 'つづきから遊ぶ';
+    document.getElementById('start-overlay')!.classList.remove('hidden');
+  }
+
   private toggleFly(): void {
     if (!this.state.creativeMode) {
       this.showToast('飛行は「創造モード (M)」で使えます');
       return;
     }
     this.physics.flying = !this.physics.flying;
-    this.showToast(this.physics.flying ? '飛行モード ON（Space上昇 / Shift下降）' : '飛行モード OFF');
+    this.updateFlyUI();
+    this.showToast(
+      this.physics.flying
+        ? '飛行モード ON（上昇▲ / 下降▼ または Space / Shift）'
+        : '飛行モード OFF'
+    );
   }
 
   private toggleCamera(): void {
@@ -501,8 +530,12 @@ class TokoyoCraftApp {
 
   private toggleCreativeMode(): void {
     this.state.creativeMode = !this.state.creativeMode;
-    if (!this.state.creativeMode) this.physics.flying = false;
-    else this.state.warmth = 100;
+    if (!this.state.creativeMode) {
+      this.physics.flying = false;
+      this.updateFlyUI();
+    } else {
+      this.state.warmth = 100;
+    }
     this.save.saveGlobal(this.state);
     this.updateModeButtons();
     this.updateStatusHUD();
@@ -916,6 +949,7 @@ class TokoyoCraftApp {
     document.getElementById('btn-camera')?.addEventListener('click', () => this.toggleCamera());
     document.getElementById('btn-photo')?.addEventListener('click', () => this.togglePhotoMode());
     document.getElementById('btn-exit-photo')?.addEventListener('click', () => this.togglePhotoMode());
+    document.getElementById('btn-top')?.addEventListener('click', () => this.returnToTop());
     document.getElementById('npc-prompt')?.addEventListener('click', () => this.handleInteractNpc());
 
     document.getElementById('dlg-next-btn')?.addEventListener('click', () => {

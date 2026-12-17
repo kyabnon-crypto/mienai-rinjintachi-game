@@ -532,6 +532,20 @@ body,
 .mob-btn.action-place {
   background: rgba(68, 152, 114, 0.78);
 }
+.mob-btn.action-descend {
+  grid-column: span 2;
+  height: 46px;
+  background: rgba(74, 126, 204, 0.82);
+  border-color: rgba(184, 218, 255, 0.6);
+}
+body.is-flying #mob-btn-fly {
+  background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+  color: #21160a;
+  border-color: transparent;
+}
+body.is-flying #mob-btn-jump {
+  background: rgba(82, 168, 224, 0.82);
+}
 
 /* フォトモード終了ボタン */
 #btn-exit-photo {
