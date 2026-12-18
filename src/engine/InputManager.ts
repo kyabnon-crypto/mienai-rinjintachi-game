@@ -12,6 +12,7 @@ export interface InputCallbacks {
   onTogglePhoto: () => void;
   onInteract: () => void;
   onOpenCraft: () => void;
+  onEscape: () => void;
 }
 
 export class InputManager {
@@ -118,6 +119,15 @@ export class InputManager {
         this.callbacks.onTogglePhoto();
         return;
       }
+      if (e.code === 'KeyL') {
+        if (this.isPointerLocked) this.exitPointerLock();
+        else this.requestPointerLock();
+        return;
+      }
+      if (e.code === 'Escape') {
+        this.callbacks.onEscape();
+        return;
+      }
       if (e.code === 'KeyF') {
         this.callbacks.onInteract();
         return;
@@ -153,6 +163,10 @@ export class InputManager {
 
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+    let downX = 0;
+    let downY = 0;
+    let dragged = false;
+
     this.canvas.addEventListener('mousedown', (e) => {
       if (this.isTouchDevice) return;
 
@@ -160,19 +174,26 @@ export class InputManager {
         if (e.button === 0) this.callbacks.onBreak();
         else if (e.button === 2) this.callbacks.onPlace();
       } else {
-        // ポインターロックしていない時はドラッグ回転 or クリックでロック開始
+        // カーソル自由方式：左ドラッグで視点回転、短い左クリックで掘る、右クリックで置く
         if (e.button === 0) {
-          this.requestPointerLock();
           this.isDraggingLook = true;
           this.lastPointerX = e.clientX;
           this.lastPointerY = e.clientY;
+          downX = e.clientX;
+          downY = e.clientY;
+          dragged = false;
         } else if (e.button === 2) {
           this.callbacks.onPlace();
         }
       }
     });
 
-    window.addEventListener('mouseup', () => {
+    window.addEventListener('mouseup', (e) => {
+      if (this.isDraggingLook && !this.isPointerLocked && e.button === 0) {
+        if (!dragged) {
+          this.callbacks.onBreak();
+        }
+      }
       this.isDraggingLook = false;
     });
 
@@ -189,10 +210,13 @@ export class InputManager {
         const dy = e.clientY - this.lastPointerY;
         this.lastPointerX = e.clientX;
         this.lastPointerY = e.clientY;
-        this.yaw -= dx * sens * 1.4;
+        if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) {
+          dragged = true;
+        }
+        this.yaw -= dx * sens * 1.5;
         this.pitch = Math.max(
           -Math.PI * 0.46,
-          Math.min(Math.PI * 0.46, this.pitch - dy * sens * 1.4)
+          Math.min(Math.PI * 0.46, this.pitch - dy * sens * 1.5)
         );
       }
     });

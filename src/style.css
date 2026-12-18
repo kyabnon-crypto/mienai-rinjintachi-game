@@ -72,16 +72,24 @@ body,
 /* 上部HUD */
 #top-hud {
   position: fixed;
-  top: 12px;
-  left: 12px;
-  right: 12px;
+  top: 10px;
+  left: 10px;
+  right: 10px;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   pointer-events: none;
-  z-index: 20;
+  z-index: 35;
   flex-wrap: wrap;
+}
+
+button,
+.stage-badge,
+.stage-card,
+.block-item,
+.char-card {
+  touch-action: manipulation;
 }
 
 .hud-left-stack {
@@ -379,19 +387,21 @@ body,
 /* トースト */
 #toast {
   position: fixed;
-  top: 96px;
+  bottom: 92px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 9px 18px;
+  padding: 8px 16px;
   border-radius: 999px;
   background: rgba(22, 27, 46, 0.92);
   border: 1px solid var(--accent);
   color: #fff6dc;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
   z-index: 40;
   pointer-events: none;
+  max-width: calc(100% - 32px);
+  text-align: center;
 }
 
 /* 下部ホットバー */
@@ -957,9 +967,28 @@ body.photo-mode #npc-dialogue {
   display: none !important;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 960px), (max-height: 520px) {
   #mini-help {
     display: none;
+  }
+  .stage-badge {
+    padding: 5px 9px;
+    gap: 7px;
+  }
+  .stage-num {
+    width: 24px;
+    height: 24px;
+    font-size: 11px;
+  }
+  .stage-title {
+    font-size: 12px;
+  }
+  .stage-sub {
+    font-size: 10px;
+  }
+  .hud-btn {
+    padding: 5px 8px;
+    font-size: 11px;
   }
   .hotbar-slot {
     width: 39px;

@@ -142,6 +142,10 @@ class TokoyoCraftApp {
       onTogglePhoto: () => this.togglePhotoMode(),
       onInteract: () => this.handleInteractNpc(),
       onOpenCraft: () => this.toggleModal('craft'),
+      onEscape: () => {
+        if (this.modalOpen) this.closeModal();
+        else if (this.dialogueNpc) this.closeDialogue();
+      },
     });
 
     this.bindUI();
