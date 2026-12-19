@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { sanitizeAnimationClip } from './AnimationSanitizer';
 import { PLAYER_EYE_HEIGHT, PlayerPhysics } from './Physics';
 import { VoxelWorld } from './VoxelWorld';
 
@@ -74,10 +75,12 @@ export class PlayerActor {
 
       if (gltf.animations.length > 0) {
         this.mixer = new THREE.AnimationMixer(model);
-        const walkClip =
+        const rawWalk =
           gltf.animations.find((c) => /walk/i.test(c.name)) ?? gltf.animations[0];
-        const runClip =
-          gltf.animations.find((c) => /run/i.test(c.name)) ?? walkClip;
+        const rawRun =
+          gltf.animations.find((c) => /run/i.test(c.name)) ?? rawWalk;
+        const walkClip = sanitizeAnimationClip(charId, rawWalk);
+        const runClip = sanitizeAnimationClip(charId, rawRun);
         this.walkAction = this.mixer.clipAction(walkClip);
         this.runAction = this.mixer.clipAction(runClip);
       }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { StageDefinition, StageNpcSpec } from '../stages/StageTypes';
+import { sanitizeAnimationClip } from './AnimationSanitizer';
 import { VoxelWorld } from './VoxelWorld';
 
 interface OrbEntity {
@@ -223,8 +224,9 @@ export class StageEntities {
 
       if (gltf.animations.length > 0) {
         npc.mixer = new THREE.AnimationMixer(model);
-        const walkClip =
+        const rawWalk =
           gltf.animations.find((c) => /walk/i.test(c.name)) ?? gltf.animations[0];
+        const walkClip = sanitizeAnimationClip(npc.spec.charId, rawWalk);
         npc.walkAction = npc.mixer.clipAction(walkClip);
         npc.walkAction.timeScale = 0.85;
       }
